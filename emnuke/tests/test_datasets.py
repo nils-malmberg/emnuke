@@ -1,0 +1,133 @@
+"""Tests du pipeline de données : θ, DOE, enregistrement, stockage HDF5."""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from emnuke.datasets import CaseStore, Dataset, run_case, sample_theta
+from emnuke.operating import (
+    THETA_BOUNDS,
+    THETA_NAMES,
+    OperatingPoint,
+    build_solvers,
+    initial_state,
+)
+from emnuke.solvers import ChannelParams, ChannelSolver
+
+
+# --------------------------------------------------------------------- θ
+def test_theta_roundtrip():
+    op = OperatingPoint()
+    v = op.to_vector()
+    assert v.shape == (len(THETA_NAMES),)
+    op2 = OperatingPoint.from_vector(v)
+    assert op2 == op
+
+
+def test_theta_from_vector_bad_shape():
+    with pytest.raises(ValueError):
+        OperatingPoint.from_vector([1.0, 2.0])
+
+
+def test_build_solvers_toy():
+    solvers = build_solvers(OperatingPoint(), neutronique="toy")
+    assert [s.name for s in solvers] == ["channel_1d", "thermal_rod_1d", "toy_neutronics"]
+
+
+def test_initial_state_uniform_power():
+    op = OperatingPoint(power_w=50e3, height_m=2.0, n_nodes=5)
+    q = initial_state(op)["linear_power_w_m"]
+    assert np.allclose(q, 25e3)  # 50 kW / 2 m
+
+
+# --------------------------------------------------------------------- DOE
+def test_sample_theta_in_bounds_and_reproducible():
+    a = sample_theta(64, method="latin", seed=1)
+    b = sample_theta(64, method="latin", seed=1)
+    c = sample_theta(64, method="latin", seed=2)
+    assert np.array_equal(a, b)
+    assert not np.array_equal(a, c)
+    lo = np.array([b[0] for b in THETA_BOUNDS])
+    hi = np.array([b[1] for b in THETA_BOUNDS])
+    assert (a >= lo).all() and (a <= hi).all()
+
+
+def test_sample_theta_sobol():
+    u = sample_theta(32, method="sobol", seed=0)
+    assert u.shape == (32, len(THETA_BOUNDS))
+
+
+def test_sample_theta_bad_method():
+    with pytest.raises(ValueError):
+        sample_theta(4, method="aucune")
+
+
+# ------------------------------------------------------- domaine monophasique
+def test_channel_guard_two_phase():
+    """Puissance/débit hors domaine : le solveur doit refuser l'état diphasique."""
+    cp = ChannelParams(pressure_mpa=15.5, t_inlet_k=570.0, mdot_kg_s=0.05, n_nodes=4)
+    solver = ChannelSolver(cp)
+    q = np.full(4, 200e3 / 3.66)  # ~200 kW sur 3.66 m avec 0.05 kg/s : ébullition
+    with pytest.raises(ValueError, match="diphasique"):
+        solver.run({"linear_power_w_m": q})
+
+
+# ------------------------------------------------- run_case + stockage HDF5
+@pytest.fixture(scope="module")
+def petit_jeu(tmp_path_factory):
+    thetas = sample_theta(3, method="latin", seed=7)
+    store = CaseStore(theta_names=THETA_NAMES, neutronique="toy")
+    for v in thetas:
+        store.add(run_case(OperatingPoint.from_vector(v), neutronique="toy"))
+    path = tmp_path_factory.mktemp("data") / "petit.h5"
+    store.save(path)
+    return path
+
+
+def test_run_case_structure():
+    case = run_case(OperatingPoint(), neutronique="toy")
+    assert case["converged_flag"]
+    assert case["iterations"] > 0
+    assert set(case["trajectories"]) == {"channel_1d", "thermal_rod_1d", "toy_neutronics"}
+    for calls in case["trajectories"].values():
+        assert len(calls) == case["iterations"]
+        assert {"inputs", "outputs"} <= set(calls[0])
+
+
+def test_dataset_roundtrip(petit_jeu):
+    ds = Dataset(petit_jeu)
+    assert ds.n_cases == 3
+    assert ds.neutronique == "toy"
+    assert ds.theta.shape == (3, len(THETA_NAMES))
+    assert ds.converged_flag.all()
+
+    # matrice convergée : 8 champs (2 scalaires + 6 champs × 20 mailles)
+    M, names = ds.converged_matrix()
+    assert M.shape == (3, 2 + 6 * 20)
+    assert len(names) == M.shape[1]
+
+    # trajectoires : même nombre d'appels que d'itérations par cas
+    for s in ds.solver_names:
+        assert ds.trajectory_case_index(s).sum() == ds._traj[s]["offsets"][-1]
+
+    # paires d'entraînement du jouet : (t_fuel_avg, rho) -> (keff, linear_power)
+    X, Y, inf, outf = ds.training_pairs("toy_neutronics")
+    assert X.shape[1] == 40 and Y.shape[1] == 21
+    assert inf == ["rho_coolant_kg_m3", "t_fuel_avg_k"]
+    assert outf == ["keff", "linear_power_w_m"]
+
+
+def test_dataset_converged_matches_last_call(petit_jeu):
+    ds = Dataset(petit_jeu)
+    off = ds._traj["toy_neutronics"]["offsets"]
+    for i in range(ds.n_cases):
+        last = ds.trajectory("toy_neutronics", "out", "keff")[off[i + 1] - 1]
+        assert np.isclose(last, ds.converged("keff")[i])
+
+
+def test_store_rejects_bad_theta():
+    store = CaseStore(theta_names=THETA_NAMES)
+    case = run_case(OperatingPoint(), neutronique="toy")
+    case["theta"] = [1.0, 2.0]  # incomplet
+    with pytest.raises(ValueError):
+        store.add(case)

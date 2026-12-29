@@ -60,6 +60,13 @@ class ChannelSolver(Solver):
         t_wall = np.empty(p.n_nodes)
         for i in range(p.n_nodes):
             w = IAPWS97(P=p.pressure_mpa, h=h_mid[i])
+            if w.mu is None or (w.x is not None and w.x > 0):
+                raise ValueError(
+                    "état diphasique (x > 0) dans le canal : le modèle "
+                    "monophasique liquide + Dittus-Boelter n'est pas valide. "
+                    "Réduire la puissance ou augmenter le débit (voir "
+                    "THETA_BOUNDS pour le domaine de validité)."
+                )
             re = mass_flux * d_h / w.mu
             pr = w.mu * w.cp * 1e3 / w.k
             nu = 0.023 * re**0.8 * pr**0.4  # Dittus-Boelter

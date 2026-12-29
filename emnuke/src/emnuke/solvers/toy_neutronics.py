@@ -26,6 +26,9 @@ class ToyNeutronics(Solver):
         alpha_rho: float = 0.8,
         doppler_per_k: float = -3e-5,
         moderator_coeff: float = 0.25,
+        enrichment_pct: float = 3.0,
+        enrichment_ref_pct: float = 3.0,
+        keff_per_enrichment_pct: float = 0.01,
     ):
         self.n_nodes = n_nodes
         self.height_m = height_m
@@ -35,6 +38,12 @@ class ToyNeutronics(Solver):
         self.alpha_rho = alpha_rho
         self.doppler_per_k = doppler_per_k
         self.moderator_coeff = moderator_coeff
+        # enrichissement massique en U235 (%). Dans le jouet il ne pilote que
+        # keff (terme illustratif) ; dans OpenMC il change réellement la
+        # composition du combustible.
+        self.enrichment_pct = enrichment_pct
+        self.enrichment_ref_pct = enrichment_ref_pct
+        self.keff_per_enrichment_pct = keff_per_enrichment_pct
 
     def run(self, inputs: Fields) -> dict[str, np.ndarray]:
         t_fuel = np.asarray(inputs["t_fuel_avg_k"], dtype=float)
@@ -49,5 +58,7 @@ class ToyNeutronics(Solver):
             1.0
             + self.doppler_per_k * (t_fuel.mean() - self.t_fuel_ref_k)
             + self.moderator_coeff * (rho.mean() - self.rho_ref) / self.rho_ref
+            + self.keff_per_enrichment_pct
+            * (self.enrichment_pct - self.enrichment_ref_pct)
         )
         return {"linear_power_w_m": q, "keff": np.asarray(keff)}
