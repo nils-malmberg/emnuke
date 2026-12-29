@@ -62,11 +62,13 @@ def run_case(
     if loop_kwargs:
         kwargs.update(loop_kwargs)
     if neutronique == "openmc":
-        # moyennage de Robbins-Monro dès que le résidu passe sous 10 %
+        # moyennage de Robbins-Monro dès que le résidu passe sous 10 % ;
+        # plafond large : le critère se < 2 % demande typiquement jusqu'à ~21
+        # itérations sur le DOE (mesuré sur 32 cas), 15 tronquerait la moitié
         kwargs.setdefault("averaging_threshold", 0.1)
         kwargs.setdefault("min_samples", 5)
         kwargs.setdefault("se_tol", 0.02)
-        kwargs.setdefault("max_iter", 15)
+        kwargs.setdefault("max_iter", 30)
 
     raw = build_solvers(theta, neutronique=neutronique, work_dir=work_dir,
                         openmc_kwargs=openmc_kwargs)

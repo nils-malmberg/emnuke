@@ -8,7 +8,8 @@ emnuke/                        racine git
 ├── docs/                      la documentation
 ├── benchmark/
 │   ├── generate_data.py       DOE → boucles couplées → HDF5
-│   └── run_benchmark.py       benchmark M vs C (candidats, métriques, JSON)
+│   ├── run_benchmark.py       benchmark M vs C (candidats, métriques, JSON)
+│   └── patch_extra_attrs.py   patche a posteriori les attributs d'un jeu HDF5
 ├── emnuke/                    projet Python (layout src)
 │   ├── pyproject.toml
 │   ├── README.md

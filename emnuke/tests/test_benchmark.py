@@ -198,8 +198,10 @@ def test_extrapolation_points():
 def test_analytical_reference(jeu, contexte):
     """La chaîne analytique recalculée reproduit l'état stocké (déterminisme)."""
     M_all, layout, _, _ = contexte
-    theta_ref, Y_ref, excl = rb.analytical_reference(np.array(_THETA_DOUX[:2]), layout)
+    theta_ref, Y_ref, excl, nonconv = rb.analytical_reference(
+        np.array(_THETA_DOUX[:2]), layout)
     assert excl == 0  # points doux : jamais diphasiques
+    assert nonconv == 0  # jouet déterministe : toujours convergé
     assert theta_ref.shape == (2, 4) and Y_ref.shape == (2, M_all.shape[1])
     np.testing.assert_allclose(Y_ref[0], M_all[0], rtol=1e-12, atol=0.0)
     np.testing.assert_allclose(Y_ref[1], M_all[1], rtol=1e-12, atol=0.0)

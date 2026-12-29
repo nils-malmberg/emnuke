@@ -6,9 +6,10 @@ Picard (C) ?
 
 Candidats :
 
-- **M** — métamodèles multiphysiques (`MultiphysicsMetamodel`, θ → 122 champs
-  convergés) : gp/pce avec réduction ACP des sorties, mlp, ridge, rf, plus le
-  modèle physique calibré `CalibratedPhysics` (sans entraînement) ;
+- **M** — métamodèles multiphysiques (`MultiphysicsMetamodel`, θ → tous les
+  champs convergés : 122 sur le jouet, 143 sur OpenMC) : gp/pce avec réduction
+  ACP des sorties, mlp, ridge, rf, plus le modèle physique calibré
+  `CalibratedPhysics` (sans entraînement) ;
 - **C** — un métamodèle par solveur (mêmes familles), réinsérés dans la boucle
   de Picard inchangée (`run_chain`) ; `C:pinn` remplace le solveur thermique
   par le PINN expérimental (les autres solveurs restent en ridge) ;
@@ -396,7 +397,9 @@ def analytical_reference(theta_points: np.ndarray, layout,
 
     Les points non physiques (régime diphasique, refusé par le solveur de canal)
     sont comptés et exclus : la référence n'existe que sur le domaine valide.
-    Retourne (θ_valides, Y_valides, n_exclus).
+    Les cas non convergés (plafond `max_iter`) sont inclus tels quels mais
+    comptés et signalés (état tronqué). Retourne
+    (θ_valides, Y_valides, n_diphasiques_exclus, n_nonconvergés).
     """
     jobs = [(i, t, neutronique, work_dir, openmc_kwargs or {})
             for i, t in enumerate(theta_points)]
@@ -408,14 +411,19 @@ def analytical_reference(theta_points: np.ndarray, layout,
     else:
         cases = [_run_ref_case(j) for j in jobs]
 
-    valid, rows, excluded = [], [], 0
+    valid, rows, excluded, nonconv = [], [], 0, 0
     for t, case in zip(theta_points, cases):
         if case is None:
             excluded += 1
             continue
+        if not case["converged_flag"]:
+            nonconv += 1
         valid.append(t)
         rows.append(state_row(case["converged"], layout))
-    return np.array(valid), np.array(rows), excluded
+    if nonconv:
+        print(f"  avertissement : {nonconv}/{len(valid)} cas de référence non "
+              f"convergés (plafond max_iter) — état tronqué inclus", flush=True)
+    return np.array(valid), np.array(rows), excluded, nonconv
 
 
 def extrapolation(ds, M_all, theta_tr, layout, candidates, n_points, seed,
@@ -423,16 +431,18 @@ def extrapolation(ds, M_all, theta_tr, layout, candidates, n_points, seed,
                   workers: int = 1, openmc_kwargs: dict | None = None) -> dict:
     """Compare les candidats à la chaîne de référence hors de la boîte θ."""
     pts = extrapolation_points(n_points, seed)
-    theta_ref, Y_ref, excluded = analytical_reference(
+    theta_ref, Y_ref, excluded, nonconv = analytical_reference(
         pts, layout, neutronique=neutronique, work_dir=work_dir,
         workers=workers, openmc_kwargs=openmc_kwargs)
     out: dict = {
         "n_points": int(len(pts)),
         "excluded_two_phase": int(excluded),
+        "nonconverged": int(nonconv),
         "candidates": {},
     }
+    note = f", {nonconv} non convergés inclus" if nonconv else ""
     print(f"  extrapolation : {len(theta_ref)}/{len(pts)} points valides "
-          f"({excluded} diphasiques exclus)", flush=True)
+          f"({excluded} diphasiques exclus{note})", flush=True)
     for label in candidates:
         kind, fam = label.split(":")
         if label == "M:physique":

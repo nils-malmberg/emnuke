@@ -45,7 +45,7 @@ Avec le jouet (512 cas, ~12 appels/solveur/cas) : 6144 paires par solveur.
 
 ## Structure HDF5 (`datasets.store`)
 
-`CaseStore` (écriture) / `Dataset` (lecture) :
+`CaseStore` (écriture) / `Dataset` (lecture) — exemple ci-dessous, jeu jouet :
 
 ```text
 attrs:  theta_names, solver_names, converged_fields
@@ -66,13 +66,19 @@ API utile :
 | Méthode | Retourne |
 |---|---|
 | `ds.theta` | matrice (n_cases, 4) |
-| `ds.converged_names` | 8 noms de champs (ordre alphabétique) |
-| `ds.converged_matrix()` | (n, 122) + noms — largeurs 20 pour les champs axiaux |
+| `ds.converged_names` | 8 (jouet) / 10 (OpenMC) noms de champs, ordre alphabétique |
+| `ds.converged_matrix()` | (n, 122) jouet / (n, 143) OpenMC + noms — largeurs 20 pour les champs axiaux |
 | `ds.training_pairs(solver)` | (X, Y, noms d'entrées, noms de sorties) concaténés |
 | `ds.trajectory_case_index(solver)` | index de cas de chaque appel |
 | `ds.residuals(case)` | historique des résidus de Picard |
 
-La largeur 122 = 2 scalaires + 6 champs × 20 nœuds.
+Jouet : largeur 122 = 2 scalaires (`keff`, `enthalpy_outlet_kj_kg`) + 6 champs
+× 20 nœuds ; `solver_names` = `['channel_1d', 'thermal_rod_1d',
+'toy_neutronics']`. OpenMC : largeur 143 = 3 scalaires (+ `keff_std`) + 7
+champs × 20 nœuds (+ `linear_power_std_w_m`, écart-type du tally de puissance
+linéaire) ; `solver_names` = `['channel_1d', 'openmc_pin_3d',
+'thermal_rod_1d']`. Si le jeu a été généré avec le code récent, l'attr
+`extra_attrs` (JSON) trace les réglages Monte Carlo (`openmc_kwargs`).
 
 ## Génération (`benchmark/generate_data.py`)
 
@@ -118,7 +124,8 @@ efficaces (cf. [installation](installation.md)).
     puissance de chaque appel diffère de la précédente de 2–4 % (L2 sur le
     profil normalisé), **sans décroissance** — keff se stabilise, lui, après
     ~3 appels (±130 pcm). La boucle de Picard moyenne alors ~11–13 instantanés
-    (critère d'erreur-type < 2 %) : l'état « convergé » est une moyenne sur un
-    état dérivant, avec une incertitude de forme résiduelle d'environ 1 % —
-    le plancher des métriques du benchmark OpenMC. Augmenter `--inactive`
-    réduirait ce biais au prix d'un coût par appel plus élevé.
+    (critère d'erreur-type < 2 %, plafond 30 itérations) : l'état « convergé »
+    est une moyenne sur un état dérivant, avec une incertitude de forme
+    résiduelle d'environ 1 % — le plancher des métriques du benchmark OpenMC.
+    Augmenter `--inactive` réduirait ce biais au prix d'un coût par appel plus
+    élevé.
