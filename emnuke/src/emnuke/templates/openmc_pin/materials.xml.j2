@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<materials>
+  <material id="{{ fuel_mat }}" name="UO2">
+    <density value="{{ fuel_density }}" units="g/cm3" />
+{% for name, ao in fuel_nuclides.items() %}
+    <nuclide name="{{ name }}" ao="{{ '%.10g'|format(ao) }}" />
+{% endfor %}
+  </material>
+  <material id="{{ clad_mat }}" name="clad">
+    <density value="{{ clad_density }}" units="g/cm3" />
+{% for name, ao in clad_nuclides.items() %}
+    <nuclide name="{{ name }}" ao="{{ '%.10g'|format(ao) }}" />
+{% endfor %}
+  </material>
+{% for n in nodes %}
+  <material id="{{ n.water_mat }}" name="water_{{ n.i }}">
+    <density value="{{ '%.8g'|format(n.rho_g_cm3) }}" units="g/cm3" />
+{% for name, ao in water_nuclides.items() %}
+    <nuclide name="{{ name }}" ao="{{ '%.10g'|format(ao) }}" />
+{% endfor %}
+    <sab name="{{ water_sab }}" />
+  </material>
+{% endfor %}
+</materials>

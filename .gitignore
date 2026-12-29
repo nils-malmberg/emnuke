@@ -1,0 +1,17 @@
+# Données volumineuses (sections efficaces ENDF, ~13 Go)
+data/
+
+# Résultats d'exécutions et artifacts
+runs/
+*.h5
+*.statepoint.*.h5
+
+# Python
+.venv/
+__pycache__/
+*.egg-info/
+dist/
+.pytest_cache/
+
+# Documentation construite
+site/

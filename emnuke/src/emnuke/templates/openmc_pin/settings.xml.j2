@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<settings>
+  <run_mode>eigenvalue</run_mode>
+  <particles>{{ particles }}</particles>
+  <batches>{{ batches }}</batches>
+  <inactive>{{ inactive }}</inactive>
+  <seed>{{ seed }}</seed>
+  <verbosity>{{ verbosity }}</verbosity>
+  <temperature_method>interpolation</temperature_method>
+{% if entropy %}
+  <mesh id="1">
+    <dimension>1 1 {{ n_nodes }}</dimension>
+    <lower_left>{{ '%.8g'|format(-half_pitch) }} {{ '%.8g'|format(-half_pitch) }} 0.0</lower_left>
+    <upper_right>{{ '%.8g'|format(half_pitch) }} {{ '%.8g'|format(half_pitch) }} {{ '%.8g'|format(height_cm) }}</upper_right>
+  </mesh>
+  <entropy_mesh>1</entropy_mesh>
+{% endif %}
+  <source strength="1.0" particle="neutron">
+{% if z_pdf is not none %}
+    <space type="cartesian">
+      <x type="uniform"><parameters>{{ '%.8g'|format(-r_fuel) }} {{ '%.8g'|format(r_fuel) }}</parameters></x>
+      <y type="uniform"><parameters>{{ '%.8g'|format(-r_fuel) }} {{ '%.8g'|format(r_fuel) }}</parameters></y>
+      <z type="tabular" interpolation="histogram"><parameters>{% for v in z_edges %}{{ '%.8g'|format(v) }} {% endfor %}{% for v in z_pdf %}{{ '%.8g'|format(v) }} {% endfor %}</parameters></z>
+    </space>
+{% else %}
+    <space type="box">
+      <parameters>{{ '%.8g'|format(-r_fuel) }} {{ '%.8g'|format(-r_fuel) }} 0.0 {{ '%.8g'|format(r_fuel) }} {{ '%.8g'|format(r_fuel) }} {{ '%.8g'|format(height_cm) }}</parameters>
+    </space>
+{% endif %}
+  </source>
+</settings>

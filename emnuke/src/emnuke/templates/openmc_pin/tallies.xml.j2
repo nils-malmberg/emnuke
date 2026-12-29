@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<tallies>
+  <filter id="1" type="cell">
+    <bins>{{ nodes | map(attribute="fuel_cell") | join(" ") }}</bins>
+  </filter>
+  <tally id="1" name="kappa-fission">
+    <filters>1</filters>
+    <scores>kappa-fission</scores>
+  </tally>
+</tallies>
