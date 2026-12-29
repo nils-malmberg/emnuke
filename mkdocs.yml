@@ -1,0 +1,61 @@
+site_name: emnuke
+site_description: Métamodèles multiphysiques pour le nucléaire — benchmark « un modèle multiphysique (M) vs une chaîne de modèles mono-physiques (C) »
+
+theme:
+  name: material
+  language: fr
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+  palette:
+    - scheme: default
+      primary: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Passer en mode sombre
+    - scheme: slate
+      primary: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Passer en mode clair
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.arithmatex:
+      generic: true
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences
+  - pymdownx.details
+  - pymdownx.tabbed:
+      alternate_style: true
+
+extra_javascript:
+  - https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js
+
+plugins:
+  - search:
+      lang: fr
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [emnuke/src]
+          options:
+            docstring_style: google
+            show_source: false
+            members_order: source
+
+nav:
+  - Accueil: index.md
+  - Méthode:
+      - Couplage multiphysique: methode.md
+      - Métamodèles: metamodeles.md
+  - Données: donnees.md
+  - Benchmark M vs C: benchmark.md
+  - Architecture: architecture.md
+  - API: api.md
+  - Installation: installation.md

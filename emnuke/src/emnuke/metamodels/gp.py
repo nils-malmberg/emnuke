@@ -4,6 +4,12 @@ Un GP par sortie (sorties indépendantes) : simple et robuste en dimension
 d'entrée faible (ici 4 pour θ, 2 pour les solveurs mono-physiques). Pas de
 réduction de dimension nécessaire pour les champs axiaux : on utilise plutôt
 le GP multiphysique via ACP (cf. `multiphysics.py`).
+
+Hyperparamètres **fixés** (pas d'optimisation de la vraisemblance marginale) :
+le fit est une décomposition de Cholesky par sortie — reproductible, bon marché
+et utilisable dans la boucle de Picard. Par défaut, `length_scale = √d` en
+espace standardisé (heuristique usuelle : distance inter-points typique ~√d) ;
+`length_scale = 1` en dimension 40 rendrait le noyau nul hors diagonal.
 """
 from __future__ import annotations
 
@@ -17,7 +23,7 @@ class GaussianProcess(Metamodel):
 
     def __init__(
         self,
-        length_scale: float = 1.0,
+        length_scale: float | None = None,
         noise: float = 1e-6,
         signal_var: float = 1.0,
         **kwargs,
@@ -32,7 +38,7 @@ class GaussianProcess(Metamodel):
 
     def fit(self, X: np.ndarray, Y: np.ndarray) -> "GaussianProcess":
         from sklearn.gaussian_process import GaussianProcessRegressor
-        from sklearn.gaussian_process.kernels import RBF, WhiteKernel
+        from sklearn.gaussian_process.kernels import ConstantKernel, RBF, WhiteKernel
 
         X = np.asarray(X, dtype=float)
         Y = np.asarray(Y, dtype=float)
@@ -46,8 +52,16 @@ class GaussianProcess(Metamodel):
         self.yscaler = StandardScaler().fit(Y)
         Ys = self.yscaler.transform(Y)
 
-        kernel = self.signal_var * RBF(length_scale=self.length_scale) + WhiteKernel(
-            noise_level=self.noise
+        # noyau à hyperparamètres fixés (toutes les bornes "fixed") : sklearn
+        # saute l'optimisation L-BFGS-B, le fit reste une simple Cholesky par
+        # sortie. Attention : `signal_var * RBF(...)` créerait un ConstantKernel
+        # à bornes libres → il faut l'écrire explicitement.
+        d = Xs.shape[1]
+        ls = float(self.length_scale) if self.length_scale is not None else float(np.sqrt(d))
+        kernel = (
+            ConstantKernel(self.signal_var, constant_value_bounds="fixed")
+            * RBF(length_scale=ls, length_scale_bounds="fixed")
+            + WhiteKernel(noise_level=self.noise, noise_level_bounds="fixed")
         )
         self.models_ = []
         for j in range(Y.shape[1]):
