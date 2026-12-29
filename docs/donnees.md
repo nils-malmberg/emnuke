@@ -81,19 +81,44 @@ La largeur 122 = 2 scalaires + 6 champs × 20 nœuds.
 python benchmark/generate_data.py --neutronique toy --n-cases 512 \
     --out runs/doe_toy.h5 --workers 8
 
-# jeu OpenMC (référence coûteuse, 64–128 cas)
+# jeu OpenMC (référence coûteuse, 64–128 cas) : statistique réduite
+# (~4× moins cher que le défaut, keff à ~10 pcm — compromis acceptable)
 python benchmark/generate_data.py --neutronique openmc --n-cases 64 \
-    --out runs/doe_openmc.h5 --workers 4
+    --out runs/doe_openmc.h5 --workers 6 --threads 2 \
+    --particles 6000 --batches 160 --inactive 60
 ```
 
 Options : `--method latin|sobol`, `--seed`, `--resume` (reprend un fichier
 existant en ne calculant que les cas manquants — utile pour OpenMC, interrompu
-sans perte).
+sans perte), et pour OpenMC `--particles`, `--batches`, `--inactive`,
+`--threads` (surcharges de `OpenMCConfig`). Les réglages Monte Carlo utilisés
+sont tracés dans le HDF5 (`extra_attrs`) pour que le benchmark les réutilise ;
+`benchmark/patch_extra_attrs.py` les ajoute a posteriori à un jeu plus ancien.
+
+Prérequis OpenMC : l'exécutable `openmc` doit être sur le `PATH` (env conda
+`emnuke`) et `OPENMC_CROSS_SECTIONS` doit pointer vers le XML des sections
+efficaces (cf. [installation](installation.md)).
 
 !!! note "OpenMC : coût et dispersion"
 
     OpenMC est un solveur Monte Carlo : chaque cas demande des dizaines
     d'appels (boucle de Picard × moyennage), et la dispersion inter-graines
-    (2–10 %) est moyennée par Robbins-Monro dans `CoupledLoop`. Pour des
-    milliers de cas, un solveur déterministe (OpenMOC/DRAGON) serait
-    préférable ; OpenMC sert ici de **référence de validation**.
+    (2–10 %) est moyennée par Robbins-Monro dans `CoupledLoop`. Mesuré sur
+    12 cœurs : ~90 s/appel avec le défaut (10 000 particules × 250 batches,
+    keff à ~6 pcm par appel) ; la statistique réduite ci-dessus (2 threads,
+    6 000 × 160) divise le coût par ~4. Pour des milliers de cas, un solveur
+    déterministe (OpenMOC/DRAGON) serait préférable ; OpenMC sert ici de
+    **référence de validation**.
+
+!!! warning "OpenMC : convergence de la source de fission"
+
+    Pour une barre de combustible de 3,66 m le rapport de dominance vaut ~1 :
+    la source de fission converge lentement. Avec 60 batches inactifs, la
+    mémoire de la source initiale n'est que ~0,99⁶⁰ ≈ 0,55 et la forme de
+    puissance de chaque appel diffère de la précédente de 2–4 % (L2 sur le
+    profil normalisé), **sans décroissance** — keff se stabilise, lui, après
+    ~3 appels (±130 pcm). La boucle de Picard moyenne alors ~11–13 instantanés
+    (critère d'erreur-type < 2 %) : l'état « convergé » est une moyenne sur un
+    état dérivant, avec une incertitude de forme résiduelle d'environ 1 % —
+    le plancher des métriques du benchmark OpenMC. Augmenter `--inactive`
+    réduirait ce biais au prix d'un coût par appel plus élevé.

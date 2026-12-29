@@ -66,9 +66,38 @@ python benchmark/run_benchmark.py \
     --n-train 400 --pinn --learning-curves --extrapolation --n-extrap 32
 ```
 
-Options : `--only M:gp,C:ridge` (sous-ensemble), `--seed`, `--n-extrap`.
-Sortie : JSON (`meta` / `results` / `learning_curves` / `extrapolation`) +
-tableau console.
+Options : `--only M:gp,C:ridge` (sous-ensemble), `--seed`, `--n-extrap`,
+`--neutronique toy|openmc`. Sortie : JSON (`meta` / `results` /
+`learning_curves` / `extrapolation`) + tableau console.
+
+### Jeu OpenMC (référence coûteuse)
+
+Même protocole sur le jeu `runs/doe_openmc.h5` (64 cas, statistique Monte
+Carlo réduite). La référence d'**extrapolation** doit être recalculée avec la
+**même neutronique** que le jeu — sinon la référence toy est incohérente :
+
+```bash
+python benchmark/run_benchmark.py --dataset runs/doe_openmc.h5 \
+    --n-train 48 --neutronique openmc --extrapolation --n-extrap 16
+```
+
+`--neutronique openmc` fait recalculer la référence point par point via
+`run_case` (sous-dossier `extrap_runs/extrap_XXXXXX/` par point, un appel
+OpenMC par itération de Picard). Le split par défaut est 48/16 : le jeu
+OpenMC est 8× plus petit que le jeu jouet. L'option `--extrap-workers`
+(défaut 1) parallélise ce recalcul, un point par processus. Le benchmark relit
+en plus les réglages Monte Carlo tracés dans le HDF5 (`extra_attrs`) pour
+employer **la même statistique** que le jeu ; à défaut, un avertissement est
+émis et les réglages lents par défaut sont utilisés.
+
+!!! note "Plancher métrique OpenMC"
+
+    La source de fission convergeant lentement (rapport de dominance ~1), la
+    forme de puissance de chaque appel fluctue de 2–4 % sans décroissance ;
+    les états « convergés » du jeu sont des moyennes sur ~11–13 instantanés.
+    Les métriques OpenMC ont donc un plancher d'environ 1 % (incertitude de
+    forme résiduelle), très au-dessus du bruit des solveurs analytiques —
+    cf. [données](donnees.md).
 
 ## Résultats
 

@@ -2,7 +2,7 @@
 
 Disposition du fichier :
 
-    attrs        theta_names, neutronique, date
+    attrs        theta_names, neutronique, date, extra_attrs (optionnel)
     /theta       (n_cas, 4) — vecteurs θ
     /converged/  {champ} : (n_cas, ...) — état convergé de la boucle
     /meta/       converged_flag, iterations, n_samples, standard_error,
@@ -35,9 +35,11 @@ def _flatten(arr: np.ndarray) -> np.ndarray:
 class CaseStore:
     """Accumulateur de cas en mémoire, écriture HDF5 en une fois."""
 
-    def __init__(self, theta_names, neutronique: str = "toy"):
+    def __init__(self, theta_names, neutronique: str = "toy",
+                 extra_attrs: dict | None = None):
         self.theta_names = tuple(theta_names)
         self.neutronique = neutronique
+        self.extra_attrs = dict(extra_attrs or {})
         self.cases: list[dict] = []
 
     def __len__(self) -> int:
@@ -60,6 +62,9 @@ class CaseStore:
             f.attrs["theta_names"] = json.dumps(list(self.theta_names))
             f.attrs["neutronique"] = self.neutronique
             f.attrs["created"] = datetime.now(timezone.utc).isoformat()
+            if self.extra_attrs:
+                # traçabilité : réglages de génération (ex. statistique OpenMC)
+                f.attrs["extra_attrs"] = json.dumps(self.extra_attrs)
 
             f.create_dataset("theta", data=np.array([c["theta"] for c in self.cases]))
 
@@ -123,6 +128,8 @@ class Dataset:
         with h5py.File(self.path, "r") as f:
             self.theta_names = tuple(json.loads(f.attrs["theta_names"]))
             self.neutronique = str(f.attrs["neutronique"])
+            self.extra_attrs = (json.loads(f.attrs["extra_attrs"])
+                                if "extra_attrs" in f.attrs else {})
             self.theta = np.array(f["theta"])
             self.converged_names = json.loads(f.attrs["converged_fields"])
             self.solver_names = json.loads(f.attrs["solver_names"])

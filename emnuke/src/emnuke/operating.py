@@ -82,11 +82,14 @@ def build_solvers(
     theta: OperatingPoint,
     neutronique: str = "toy",
     work_dir: Path | str | None = None,
+    openmc_kwargs: dict | None = None,
 ) -> list:
     """Chaîne couplée [canal, thermique, neutronique] pour un θ donné.
 
     `neutronique` : "toy" (jouet instantané) ou "openmc" (référence coûteuse ;
     `work_dir` obligatoire, un sous-dossier par appel sera créé).
+    `openmc_kwargs` : surcharges de `OpenMCConfig` (particles, batches,
+    inactive, threads…) pour la neutronique OpenMC uniquement.
     """
     cp = ChannelParams(
         pressure_mpa=theta.pressure_mpa,
@@ -121,6 +124,7 @@ def build_solvers(
             power_per_rod_w=theta.power_w,
             enrichment_wpercent=theta.enrichment_pct,
             work_dir=Path(work_dir),
+            **(openmc_kwargs or {}),
         )
         neutro = OpenMCSolver(cfg)
     else:

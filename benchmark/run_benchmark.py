@@ -27,6 +27,10 @@ Exemples :
     python benchmark/run_benchmark.py --dataset runs/doe_toy.h5
     python benchmark/run_benchmark.py --only M:gp,M:mlp,C:ridge --pinn
     python benchmark/run_benchmark.py --learning-curves --extrapolation
+
+    # jeu OpenMC : la référence d'extrapolation doit utiliser la même neutronique
+    python benchmark/run_benchmark.py --dataset runs/doe_openmc.h5 \
+        --n-train 48 --neutronique openmc --extrapolation --n-extrap 16
 """
 from __future__ import annotations
 
@@ -360,33 +364,68 @@ def extrapolation_points(n: int, seed: int) -> np.ndarray:
     return rng.uniform(lo - 0.5 * span, hi + 0.5 * span, size=(n, 4))
 
 
-def analytical_reference(theta_points: np.ndarray, layout):
-    """Référence analytique sur des points arbitraires (chaîne sans entraînement).
+def _run_ref_case(job: tuple) -> dict | None:
+    """Un point de référence (niveau module, pour le parallélisme).
+
+    `job` = (i, θ, neutronique, work_dir, openmc_kwargs). Retourne le cas,
+    ou None si le point est diphasique (garde-fou du solveur de canal).
+    """
+    from emnuke.datasets import run_case
+
+    i, t, neutronique, work_dir, openmc_kwargs = job
+    wd = None
+    if neutronique == "openmc":
+        wd = str(Path(work_dir) / f"extrap_{i:06d}")
+    try:
+        return run_case(OperatingPoint.from_vector(t), neutronique=neutronique,
+                        work_dir=wd, openmc_kwargs=openmc_kwargs)
+    except ValueError as exc:
+        if "diphasique" in str(exc):
+            return None
+        raise
+
+
+def analytical_reference(theta_points: np.ndarray, layout,
+                         neutronique: str = "toy", work_dir: str | None = None,
+                         workers: int = 1, openmc_kwargs: dict | None = None):
+    """Référence sur des points arbitraires (chaîne sans entraînement).
+
+    `neutronique` : "toy" (instantané, gratuit) ou "openmc" (référence coûteuse ;
+    `work_dir` obligatoire, un sous-dossier par appel OpenMC). `workers` > 1
+    parallélise les points (OpenMC : chaque point est indépendant).
 
     Les points non physiques (régime diphasique, refusé par le solveur de canal)
     sont comptés et exclus : la référence n'existe que sur le domaine valide.
     Retourne (θ_valides, Y_valides, n_exclus).
     """
-    from emnuke.datasets import run_case
+    jobs = [(i, t, neutronique, work_dir, openmc_kwargs or {})
+            for i, t in enumerate(theta_points)]
+    if workers > 1 and len(jobs) > 1:
+        from concurrent.futures import ProcessPoolExecutor
+
+        with ProcessPoolExecutor(max_workers=workers) as ex:
+            cases = list(ex.map(_run_ref_case, jobs))
+    else:
+        cases = [_run_ref_case(j) for j in jobs]
 
     valid, rows, excluded = [], [], 0
-    for t in theta_points:
-        try:
-            case = run_case(OperatingPoint.from_vector(t), neutronique="toy")
-        except ValueError as exc:
-            if "diphasique" in str(exc):
-                excluded += 1
-                continue
-            raise
+    for t, case in zip(theta_points, cases):
+        if case is None:
+            excluded += 1
+            continue
         valid.append(t)
         rows.append(state_row(case["converged"], layout))
     return np.array(valid), np.array(rows), excluded
 
 
-def extrapolation(ds, M_all, theta_tr, layout, candidates, n_points, seed) -> dict:
-    """Compare les candidats à la chaîne analytique hors de la boîte θ."""
+def extrapolation(ds, M_all, theta_tr, layout, candidates, n_points, seed,
+                  neutronique: str = "toy", work_dir: str | None = None,
+                  workers: int = 1, openmc_kwargs: dict | None = None) -> dict:
+    """Compare les candidats à la chaîne de référence hors de la boîte θ."""
     pts = extrapolation_points(n_points, seed)
-    theta_ref, Y_ref, excluded = analytical_reference(pts, layout)
+    theta_ref, Y_ref, excluded = analytical_reference(
+        pts, layout, neutronique=neutronique, work_dir=work_dir,
+        workers=workers, openmc_kwargs=openmc_kwargs)
     out: dict = {
         "n_points": int(len(pts)),
         "excluded_two_phase": int(excluded),
@@ -458,8 +497,14 @@ def main(argv=None) -> None:
     ap.add_argument("--learning-curves", action="store_true",
                     help=f"tailles {LC_SIZES} sur {LC_DEFAULT} (ou --only)")
     ap.add_argument("--extrapolation", action="store_true",
-                    help="évaluation hors de la boîte θ (référence analytique)")
+                    help="évaluation hors de la boîte θ (référence recalculée)")
     ap.add_argument("--n-extrap", type=int, default=32, help="points d'extrapolation")
+    ap.add_argument("--neutronique", choices=["toy", "openmc"], default="toy",
+                    help="neutronique de la référence d'extrapolation "
+                         "(doit correspondre au jeu de données)")
+    ap.add_argument("--extrap-workers", type=int, default=1,
+                    help="workers pour la référence d'extrapolation "
+                         "(OpenMC : les points sont indépendants, paralléliser)")
     args = ap.parse_args(argv)
 
     ds = Dataset(args.dataset)
@@ -493,6 +538,7 @@ def main(argv=None) -> None:
             "n_train": int(len(theta_tr)),
             "n_test": int(len(theta_te)),
             "seed": int(args.seed),
+            "neutronique": args.neutronique,
             "dz_m": float(dz),
             "date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         },
@@ -511,9 +557,20 @@ def main(argv=None) -> None:
         ex = ([s.strip() for s in args.only.split(",")] if args.only
               else list(EXTRAP_DEFAULT))
         ex = [s for s in ex if s != "reference"]
+        wd = None
+        if args.neutronique == "openmc":
+            wd = str(args.dataset.with_suffix("")) / "extrap_runs"
+        # réutilise la statistique Monte Carlo du jeu (traçabilité HDF5),
+        # sinon défauts OpenMC (lents) — avertissement dans ce cas
+        openmc_kwargs = ds.extra_attrs.get("openmc_kwargs")
+        if args.neutronique == "openmc" and not openmc_kwargs:
+            print("  attention : réglages Monte Carlo inconnus pour ce jeu ; "
+                  "défauts OpenMC utilisés (référence lente)", flush=True)
         print("\nextrapolation hors boîte :", flush=True)
         payload["extrapolation"] = extrapolation(
-            ds, M_all, theta_tr, layout, ex, args.n_extrap, args.seed)
+            ds, M_all, theta_tr, layout, ex, args.n_extrap, args.seed,
+            neutronique=args.neutronique, work_dir=wd,
+            workers=args.extrap_workers, openmc_kwargs=openmc_kwargs)
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(
