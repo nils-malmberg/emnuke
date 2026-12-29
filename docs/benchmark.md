@@ -6,8 +6,8 @@ Pour un crayon REP caractérisé par θ (4 conditions d'exploitation), deux
 manières de remplacer la boucle de Picard :
 
 - **M — métamodèle multiphysique unique** : un seul modèle apprend
-  $\theta \mapsto \text{état convergé}$ (122 sorties) ; l'itération de Picard
-  disparaît ;
+  $\theta \mapsto \text{état convergé}$ (122 sorties sur le jouet, 143 sur
+  OpenMC) ; l'itération de Picard disparaît ;
 - **C — chaîne de métamodèles mono-physiques** : un MV par solveur (neural,
   GP, ridge…), entraîné sur les paires d'appel de chaque solveur, rejoué dans
   la boucle de Picard.
@@ -27,7 +27,7 @@ valide un solveur) mais paie le couplage itératif.
   (la neutronique jouet est déterministe) — erreur nulle par construction,
   contrôle des métriques physiques. En extrapolation, la référence est la
   chaîne analytique recalculée (`run_case`), les points diphasiques étant
-  comptés puis exclus ;
+  comptés puis exclus et les cas non convergés comptés puis signalés ;
 - **Paires d'entraînement de C** : `Dataset.training_pairs(solver)` — tous les
   appels de Picard (6144 paires/solveur sur le jeu complet), sous-échantillonné
   à 1024 pour les GP (coût) ;

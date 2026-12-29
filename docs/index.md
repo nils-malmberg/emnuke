@@ -32,9 +32,11 @@ d'environ 1600 kJ/kg pour une saturation à ≈ 1630 kJ/kg).
 
 ## Sorties du métamodèle multiphysique
 
-L'état convergé compte **122 grandeurs** : 2 scalaires ($k_{\text{eff}}$,
-enthalpie de sortie) + 6 champs axiaux × 20 nœuds (puissance linéaire,
-températures combustible/gaine/eau, densité du réfrigérant).
+L'état convergé compte **122 grandeurs** sur le jeu jouet : 2 scalaires
+($k_{\text{eff}}$, enthalpie de sortie) + 6 champs axiaux × 20 nœuds
+(puissance linéaire, températures combustible/gaine/eau, densité du
+réfrigérant) ; le jeu de référence OpenMC ajoute 2 grandeurs d'incertitude
+(écart-type de $k_{\text{eff}}$ et de la puissance linéaire), soit 143.
 
 ## Familles de métamodèles comparées
 
