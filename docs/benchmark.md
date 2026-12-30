@@ -83,8 +83,12 @@ Carlo réduite). La référence d'**extrapolation** doit être recalculée avec 
 
 ```bash
 python benchmark/run_benchmark.py --dataset runs/doe_openmc.h5 \
-    --n-train 48 --neutronique openmc --extrapolation --n-extrap 16
+    --n-train 48 --neutronique openmc --extrapolation --n-extrap 16 \
+    --extrap-workers 6 --pinn --out runs/benchmark_openmc.json
 ```
+
+(commande complète du run du 2026-12-30 ; l'environnement doit fournir
+`openmc` sur le PATH et `OPENMC_CROSS_SECTIONS` vers les sections efficaces.)
 
 `--neutronique openmc` fait recalculer la référence point par point via
 `run_case` (sous-dossier `extrap_runs/extrap_XXXXXX/` par point, un appel
@@ -104,7 +108,7 @@ employer **la même statistique** que le jeu ; à défaut, un avertissement est
     forme résiduelle), très au-dessus du bruit des solveurs analytiques —
     cf. [données](donnees.md).
 
-## Résultats
+## Résultats jouet
 
 Exécution du 2026-12-29 sur `runs/doe_toy.h5` (512 cas, split 400/112,
 graine 0) ; sortie complète dans `runs/benchmark_toy.json`.
@@ -182,7 +186,94 @@ Le modèle physique **garde sa structure** hors boîte ; le GP retombe vers sa
 moyenne a priori (comportement classique) ; C:ridge reste médiocre car chaque
 MV extrapolé est réinjecté dans la boucle.
 
+## Résultats OpenMC
+
+Exécution du 2026-12-30 sur `runs/doe_openmc.h5` (64 cas, split 48/16,
+graine 0, statistique MC tracée dans le HDF5 : 6000 particules × 160
+batches × 60 inactives) ; sortie dans `runs/benchmark_openmc.json`.
+`M:physique` est exclu (réservé au jouet). Tous les candidats sont mesurés
+contre **la même référence** (états convergés OpenMC du jeu) : le plancher
+métrique ~1 % et la dispersion 2–10 % entre graines de Monte Carlo
+(cf. [données](donnees.md)) s'appliquent uniformément — la comparaison
+M vs C reste valide, mais la précision absolue est plafonnée par la
+statistique de la référence.
+
+### Tableau principal
+
+| Candidat | rel-L2 global | médiane | erreur keff | Picard conv. | entraînement | inférence |
+|---|---|---|---|---|---|---|
+| reference | 0 | 0 | 0 | — | — | — |
+| **M:mlp** | **2.84e-02** | **8.77e-03** | 3.7e-03 | — | 0.2 s | 0.07 ms |
+| M:ridge | 3.26e-02 | 8.90e-03 | **1.8e-03** | — | 0.0 s | 0.06 ms |
+| M:pce | 5.82e-02 | 1.37e-02 | 2.7e-03 | — | 0.0 s | 0.06 ms |
+| M:rf | 6.82e-02 | 2.44e-02 | 1.1e-02 | — | 0.5 s | 7.0 ms |
+| M:gp | 7.24e-02 | 1.56e-02 | 2.9e-03 | — | 0.3 s | 0.32 ms |
+| C:ridge | 5.90e-02 | 2.84e-02 | 1.5e-02 | 6 % | 0.0 s | 156 ms |
+| C:pinn | 6.05e-02 | 2.90e-02 | 1.5e-02 | 0 % | 17 s | 197 ms |
+| C:mlp | 1.70e-01 | 5.15e-02 | 1.4e-02 | 12.5 % | 5.4 s | 161 ms |
+| C:gp | 1.32e+00 | 1.85e-01 | 1.0e-01 | 0 % | 9.6 s | 3424 ms |
+
+### Métriques physiques
+
+| Candidat | conservation P (moy.) | conservation P (max) | bilan h (moy.) | bilan h (max) |
+|---|---|---|---|---|
+| M:pce | 2.1e-03 | 5.0e-03 | 6.4e-03 | 2.2e-02 |
+| M:ridge | 4.0e-03 | 8.0e-03 | 4.3e-02 | 1.4e-01 |
+| M:mlp | 9.6e-03 | 2.2e-02 | 5.0e-02 | 1.6e-01 |
+| M:gp | 1.9e-02 | 6.9e-02 | 4.7e-02 | 1.7e-01 |
+| M:rf | 5.4e-02 | 1.3e-01 | 1.8e-01 | 4.0e-01 |
+| C:ridge | 2.8e-03 | 5.4e-03 | 3.1e-01 | 5.4e-01 |
+| C:pinn | 1.9e-02 | 4.2e-02 | 3.2e-01 | 5.8e-01 |
+| C:mlp | 1.5e-01 | 3.3e-01 | 3.5e-01 | 8.6e-01 |
+| C:gp | 1.9e-01 | 3.6e-01 | 1.5e+00 | 6.7e+00 |
+
+Mêmes conclusions que sur le jouet : la chaîne C **casse les bilans
+d'enthalpie** (~30 % en moyenne pour C:ridge/C:pinn) et ne converge que sur
+6 % des cas (12.5 % pour C:mlp) ; les autres saturent à 100 itérations — ici
+la tolérance 1e-6 est inatteignable *par construction*, la référence même
+portant un bruit Monte Carlo ~1 %.
+
+### Erreur par champ (rel-L2)
+
+| Champ | M:mlp | M:ridge | M:pce | C:ridge |
+|---|---|---|---|---|
+| t_coolant | 1.9e-03 | 1.3e-03 | 9.7e-04 | 1.3e-02 |
+| t_clad_outer | 2.3e-03 | 2.0e-03 | 1.6e-03 | 1.5e-02 |
+| rho_coolant | 3.0e-03 | 4.1e-03 | 1.7e-03 | 2.3e-02 |
+| keff | 5.2e-03 | 2.4e-03 | 3.3e-03 | 1.7e-02 |
+| enthalpy_outlet | 5.7e-03 | 4.8e-03 | 9.8e-04 | 3.5e-02 |
+| t_fuel_avg | 1.2e-02 | 1.3e-02 | 2.4e-02 | 2.5e-02 |
+| t_fuel_center | 1.6e-02 | 1.7e-02 | 3.1e-02 | 3.2e-02 |
+| linear_power | 2.9e-02 | 3.3e-02 | 5.8e-02 | 5.9e-02 |
+| keff_std | 6.1e-02 | 5.8e-02 | 2.2e-01 | 5.7e-02 |
+| linear_power_std | 1.5e-01 | 1.5e-01 | 4.1e-01 | 1.5e-01 |
+
+Le budget d'erreur est **dominé par les deux champs statistiques Monte
+Carlo** : `linear_power_std_w_m` (~1.5e-01) et `keff_std` (~6e-02) ont des
+erreurs quasi identiques entre candidats — ce sont des variances de tally
+essentiellement imprévisibles, pas des erreurs de modèle. Sur les champs
+physiques déterministes (températures, densité), M est **5–10× plus précis**
+que C:ridge (1.3e-03–4.1e-03 vs 1.3e-02–2.3e-02), au contact du plancher MC.
+L'erreur keff de M:ridge (1.8e-03) est 8× meilleure que celle de C:ridge :
+la loi enrichment → keff est bien capturée par une ridge linéaire sur 48 cas.
+
+### Extrapolation hors boîte (±50 %, 14/16 points valides)
+
+| Candidat | rel-L2 global | médiane |
+|---|---|---|
+| **M:mlp** | **5.55e-02** | **2.55e-02** |
+| C:ridge | 8.19e-02 | 4.17e-02 |
+| M:gp | 1.95e-01 | 5.70e-02 |
+
+2 points sur 16 sont diphasiques (garde-fou du solveur de canal) et exclus ;
+0 cas non convergé. `M:physique` exclu (réservé au jouet). M:mlp dégrade
+**gracieusement** (2.8e-02 → 5.5e-02) ; C:ridge régresse davantage (chaque MV
+extrapolé est réinjecté dans la boucle de Picard) ; M:gp retombe vers sa
+moyenne a priori (comportement classique, déjà observé sur le jouet).
+
 ## Conclusion
+
+### Sur le jouet analytique
 
 1. **L'hypothèse est confirmée pour les MV apprises** : M:gp / M:pce
    (~1.2e-03) battent toute la chaîne C (~1e-02) d'un facteur ~8 en précision
@@ -191,9 +282,7 @@ MV extrapolé est réinjecté dans la boucle.
    (2.5e-04, bilans à la précision machine, extrapolation 2.6e-04) : sur ce
    jouet *analytique*, la physique linéarisée est imbattable. Le MV
    multiphysique appris n'a d'intérêt que quand la chaîne de référence est
-   elle-même coûteuse ou indisponible — c'est exactement le rôle d'OpenMC
-   (phase suivante) : là, `run_case` prend des minutes et la boucle analytique
-   n'existe plus.
+   elle-même coûteuse ou indisponible — c'est exactement le rôle d'OpenMC.
 3. **Nuance M:mlp** : son rel-L2 global (1.1e-02) rivalise avec C:ridge
    (8.4e-03) mais sa médiane est 6× meilleure (2.1e-03 vs 1.2e-02) — la
    métrique de Frobenius globale est sensible aux queues ; M:mlp a quelques
@@ -201,3 +290,26 @@ MV extrapolé est réinjecté dans la boucle.
 4. **La stabilité de Picard est un signal diagnostique** : fraction convergée
    ~0 et saturation à 100 itérations pour toute la chaîne C quantifient le
    plancher de résidu imposé par l'erreur des MV.
+
+### Sur OpenMC (référence coûteuse)
+
+5. **L'hypothèse M ≪ C se confirme quand la chaîne de référence disparaît** :
+   M:mlp (2.8e-02) et M:ridge (3.3e-02) battent la meilleure chaîne
+   (C:ridge 5.9e-02) d'un facteur ~2 en précision et de **~2000–50 000×** en
+   inférence (0.06–0.07 ms vs 156–3424 ms/cas). L'écart est plus serré que
+   sur le jouet (facteur ~8) car la référence porte un plancher statistique
+   MC ~1 % qui écrase une partie de l'avantage des MVs — la comparaison
+   M vs C reste valide (même référence pour tous).
+6. **Le modèle physique calibré n'existe plus** (réservé au jouet) : c'est le
+   scénario cible du dépôt — un métamodèle appris remplace une neutronique
+   Monte Carlo qui prend ~190 s par appel.
+7. **Les grandeurs statistiques MC bornent la précision** : `keff_std` et
+   `linear_power_std_w_m` ont des erreurs identiques entre candidats
+   (~6e-02 et ~1.5e-01) — ce sont des variances de tally, pas des erreurs de
+   modèle. Sur les champs déterministes, M est 5–10× plus précis que C.
+8. **C:gp diverge** (rel-L2 > 1, erreur keff 10 %) : les GP mono-physiques
+   extrapolent mal hors des paires d'entraînement et la boucle de Picard
+   amplifie l'erreur — la chaîne C est fragile, pas seulement moins précise.
+9. **Extrapolation ±50 %** : M:mlp dégrade gracieusement (5.5e-02) contre
+   C:ridge (8.2e-02) et M:gp (1.9e-01, retour à la moyenne a priori) ;
+   2 points diphasiques sur 16 exclus par le garde-fou du solveur de canal.
