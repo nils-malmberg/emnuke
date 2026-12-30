@@ -111,7 +111,9 @@ def main() -> None:
                     print(f"  cas {idx:06d} en exception : {exc}",
                           file=sys.stderr, flush=True)
                 done = len(store)
-                if done % 32 == 0 or done == args.n_cases:
+                # point de contrôle fréquent : un cas OpenMC coûte ~7 min,
+                # on ne doit pas tout perdre si le run est interrompu
+                if done % 8 == 0 or done == args.n_cases:
                     print(f"  {done}/{args.n_cases} cas "
                           f"({time.time() - t0:.0f} s)", flush=True)
                     store.save(args.out)

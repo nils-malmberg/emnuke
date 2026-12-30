@@ -95,8 +95,9 @@ python benchmark/generate_data.py --neutronique openmc --n-cases 64 \
 ```
 
 Options : `--method latin|sobol`, `--seed`, `--resume` (reprend un fichier
-existant en ne calculant que les cas manquants — utile pour OpenMC, interrompu
-sans perte), et pour OpenMC `--particles`, `--batches`, `--inactive`,
+existant en ne calculant que les cas manquants ; point de contrôle sauvegardé
+tous les 8 cas — un cas OpenMC coûtant ~7 min, l'interruption ne coûte pas
+toute la progression), et pour OpenMC `--particles`, `--batches`, `--inactive`,
 `--threads` (surcharges de `OpenMCConfig`). Les réglages Monte Carlo utilisés
 sont tracés dans le HDF5 (`extra_attrs`) pour que le benchmark les réutilise ;
 `benchmark/patch_extra_attrs.py` les ajoute a posteriori à un jeu plus ancien.
