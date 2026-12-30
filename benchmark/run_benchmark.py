@@ -9,7 +9,8 @@ Candidats :
 - **M** — métamodèles multiphysiques (`MultiphysicsMetamodel`, θ → tous les
   champs convergés : 122 sur le jouet, 143 sur OpenMC) : gp/pce avec réduction
   ACP des sorties, mlp, ridge, rf, plus le modèle physique calibré
-  `CalibratedPhysics` (sans entraînement) ;
+  `CalibratedPhysics` (sans entraînement, **jouet uniquement** : il reproduit
+  la neutronique du jouet, pas celle d'OpenMC — exclu des jeux OpenMC) ;
 - **C** — un métamodèle par solveur (mêmes familles), réinsérés dans la boucle
   de Picard inchangée (`run_chain`) ; `C:pinn` remplace le solveur thermique
   par le PINN expérimental (les autres solveurs restent en ridge) ;
@@ -82,6 +83,12 @@ DEFAULT_CANDIDATES = (
     "M:gp", "M:pce", "M:mlp", "M:ridge", "M:rf", "M:physique",
     "C:ridge", "C:mlp", "C:gp",
 )
+
+#: candidats réservés au jeu jouet : `CalibratedPhysics` reproduit le jouet
+#: (loi keff ≈ 1, forme axiale cosinus, constantes de contre-réaction du jouet)
+#: et ne produit pas les grandeurs statistiques MC (keff_std,
+#: linear_power_std_w_m) — non applicable aux jeux OpenMC (143 colonnes)
+TOY_ONLY = ("M:physique",)
 
 #: familles mono-physiques utilisables dans la chaîne « C » (PCE exclue :
 #: 40 entrées par solveur → base de 11 400 termes au degré 3)
@@ -320,6 +327,11 @@ def evaluate(label: str, ds, M_all: np.ndarray, theta_fit, theta_eval,
         else:
             raise ValueError(f"étiquette inconnue : {label!r}")
 
+    if Y_pred.shape[1] != Y_true.shape[1]:
+        raise ValueError(
+            f"{label} : prédiction de largeur {Y_pred.shape[1]}, le jeu en "
+            f"attend {Y_true.shape[1]} (candidat non applicable à la "
+            f"neutronique {ds.neutronique!r})")
     entry.update(summarize(Y_true, Y_pred, ds.theta[theta_eval], index, dz, layout))
     return entry
 
@@ -479,6 +491,18 @@ def _parse_labels(only: str | None, with_pinn: bool) -> list[str]:
     return labels
 
 
+def _drop_toy_only(labels: list[str], neutronique: str) -> tuple[list[str], list[str]]:
+    """Sépare (conservés, exclus) les candidats réservés au jouet.
+
+    `M:physique` (CalibratedPhysics) reproduit la neutronique du jouet ; sur un
+    jeu OpenMC il ne peut pas produire les 143 colonnes attendues (grandeurs
+    statistiques MC absentes) et n'aurait pas de sens physique.
+    """
+    kept = [l for l in labels if l not in TOY_ONLY or neutronique == "toy"]
+    dropped = [l for l in labels if l not in kept]
+    return kept, dropped
+
+
 def _print_table(results: dict) -> None:
     header = (f"{'label':<12} {'rel-L2 global':>14} {'médiane':>10} {'keff':>10} "
               f"{'Picard conv.':>13} {'entraîn. (s)':>13} {'infér. (ms/cas)':>16}")
@@ -524,7 +548,11 @@ def main(argv=None) -> None:
     index = {name: (c0, w) for name, c0, w in layout}
     dz = OperatingPoint().height_m / OperatingPoint().n_nodes
 
-    labels = ["reference"] + _parse_labels(args.only, args.pinn)
+    labels, dropped = _drop_toy_only(
+        ["reference"] + _parse_labels(args.only, args.pinn), ds.neutronique)
+    if dropped:
+        print(f"  {', '.join(dropped)} exclu(s) : modèle physique calibré "
+              f"réservé au jouet (neutronique {ds.neutronique!r})", flush=True)
     print(f"jeu : {args.dataset} ({ds.n_cases} cas) — "
           f"entraînement {len(theta_tr)} / test {len(theta_te)} (graine {args.seed})")
     print(f"candidats : {', '.join(labels)}\n", flush=True)
@@ -567,6 +595,10 @@ def main(argv=None) -> None:
         ex = ([s.strip() for s in args.only.split(",")] if args.only
               else list(EXTRAP_DEFAULT))
         ex = [s for s in ex if s != "reference"]
+        ex, ex_dropped = _drop_toy_only(ex, ds.neutronique)
+        if ex_dropped:
+            print(f"  {', '.join(ex_dropped)} exclu(s) en extrapolation : "
+                  f"modèle physique calibré réservé au jouet", flush=True)
         wd = None
         if args.neutronique == "openmc":
             wd = str(args.dataset.with_suffix("")) / "extrap_runs"

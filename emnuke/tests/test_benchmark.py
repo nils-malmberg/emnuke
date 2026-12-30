@@ -222,3 +222,15 @@ def test_parse_labels():
     labels = rb._parse_labels(None, True)
     assert "C:pinn" in labels and labels[-1] == "C:pinn"
     assert rb._parse_labels("C:pinn", True) == ["C:pinn"]
+
+
+def test_drop_toy_only():
+    # jouet : M:physique conservé, ordre inchangé
+    kept, dropped = rb._drop_toy_only(["M:physique", "M:gp"], "toy")
+    assert kept == ["M:physique", "M:gp"] and dropped == []
+    # OpenMC : M:physique exclu (CalibratedPhysics reproduit le jouet)
+    kept, dropped = rb._drop_toy_only(["M:physique", "M:gp"], "openmc")
+    assert kept == ["M:gp"] and dropped == ["M:physique"]
+    # "reference" jamais filtré
+    kept, dropped = rb._drop_toy_only(["reference"], "openmc")
+    assert kept == ["reference"] and dropped == []

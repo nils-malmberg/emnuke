@@ -22,7 +22,12 @@ valide un solveur) mais paie le couplage itératif.
 - **Jeu** : 512 cas convergés (`runs/doe_toy.h5`, DOE latin hypercube,
   neutronique jouet) ; split entraînement/test 400/112, graine fixe ;
 - **Candidats par défaut** : `M:gp`, `M:pce`, `M:mlp`, `M:ridge`, `M:rf`,
-  `M:physique`, `C:ridge`, `C:mlp`, `C:gp` (+ `C:pinn` avec `--pinn`) ;
+  `M:physique`, `C:ridge`, `C:mlp`, `C:gp` (+ `C:pinn` avec `--pinn`).
+  `M:physique` est **réservé au jouet** : `CalibratedPhysics` reproduit la
+  neutronique du jouet (loi keff ≈ 1, forme axiale cosinus, constantes de
+  contre-réaction du jouet) et ne sait pas produire les grandeurs statistiques
+  Monte Carlo (`keff_std`, `linear_power_std_w_m`) — il est exclu
+  automatiquement des jeux OpenMC ;
 - **Référence « chaîne analytique »** : les états convergés *stockés* du jeu
   (la neutronique jouet est déterministe) — erreur nulle par construction,
   contrôle des métriques physiques. En extrapolation, la référence est la
