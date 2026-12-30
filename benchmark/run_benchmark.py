@@ -583,6 +583,17 @@ def main(argv=None) -> None:
         "results": results,
     }
 
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+
+    def _dump():
+        args.out.write_text(
+            json.dumps(_to_py(payload), indent=2, ensure_ascii=False),
+            encoding="utf-8")
+
+    # sauvegarde intermédiaire : les candidats sont conservés même si la suite
+    # (courbes, extrapolation Monte Carlo longue) échoue ensuite
+    _dump()
+
     if args.learning_curves:
         lc = ([s.strip() for s in args.only.split(",")] if args.only
               else list(LC_DEFAULT))
@@ -590,6 +601,7 @@ def main(argv=None) -> None:
         print("\ncourbes d'apprentissage :", flush=True)
         payload["learning_curves"] = learning_curves(
             ds, M_all, theta_tr, theta_te, index, dz, layout, lc)
+        _dump()
 
     if args.extrapolation:
         ex = ([s.strip() for s in args.only.split(",")] if args.only
@@ -601,7 +613,7 @@ def main(argv=None) -> None:
                   f"modèle physique calibré réservé au jouet", flush=True)
         wd = None
         if args.neutronique == "openmc":
-            wd = str(args.dataset.with_suffix("")) / "extrap_runs"
+            wd = str(args.dataset.with_suffix("") / "extrap_runs")
         # réutilise la statistique Monte Carlo du jeu (traçabilité HDF5),
         # sinon défauts OpenMC (lents) — avertissement dans ce cas
         openmc_kwargs = ds.extra_attrs.get("openmc_kwargs")
@@ -613,10 +625,8 @@ def main(argv=None) -> None:
             ds, M_all, theta_tr, layout, ex, args.n_extrap, args.seed,
             neutronique=args.neutronique, work_dir=wd,
             workers=args.extrap_workers, openmc_kwargs=openmc_kwargs)
+        _dump()
 
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(
-        json.dumps(_to_py(payload), indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"\nrésultats écrits dans {args.out}")
 
 
