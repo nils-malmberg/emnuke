@@ -35,5 +35,20 @@ python benchmark/run_benchmark.py --dataset runs/doe_toy.h5 \
     --n-train 400 --pinn --learning-curves --extrapolation
 ```
 
+## Résultats clés
+
+- **Jouet analytique** (512 cas, rel-L2 global) : modèle physique calibré
+  2.5e-04 < M:pce 1.2e-03 ≈ M:gp 1.2e-03 < M:ridge 1.5e-03 ≪ C:ridge
+  8.4e-03 — la chaîne C paie le couplage itératif (Picard non convergent).
+- **OpenMC** (64 cas, référence Monte Carlo ~190 s/appel) : M:mlp 2.8e-02 <
+  M:ridge 3.3e-02 < C:ridge 5.9e-02, avec une inférence **~2000–50 000× plus
+  rapide** (0.06 ms vs 156–3424 ms/cas) ; l'écart est plafonné par le
+  plancher statistique MC de la référence.
+- **Extrapolation ±50 % hors boîte** : M:mlp dégrade gracieusement
+  (5.5e-02 vs 8.2e-02 pour C:ridge sur OpenMC) ; les GP retombent vers leur
+  moyenne a priori.
+
+Détail complet : [benchmark](docs/benchmark.md).
+
 Documentation : `mkdocs serve` (voir `docs/`). Détails :
 [données](docs/donnees.md), [benchmark](docs/benchmark.md).
