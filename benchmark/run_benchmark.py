@@ -7,7 +7,7 @@ Picard (C) ?
 Candidats :
 
 - **M** — métamodèles multiphysiques (`MultiphysicsMetamodel`, θ → tous les
-  champs convergés : 122 sur le jouet, 143 sur OpenMC) : gp/pce avec réduction
+  champs convergés : 142 sur le jouet, 163 sur OpenMC, n_rings = 1) : gp/pce avec réduction
   ACP des sorties, mlp, ridge, rf, plus le modèle physique calibré
   `CalibratedPhysics` (sans entraînement, **jouet uniquement** : il reproduit
   la neutronique du jouet, pas celle d'OpenMC — exclu des jeux OpenMC) ;
@@ -60,7 +60,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "emnuke" / "src"))
 from emnuke.datasets import Dataset
 from emnuke.metamodels import MultiphysicsMetamodel
 from emnuke.metamodels.physics import CalibratedPhysics
-from emnuke.metamodels.pipeline import _factory, configure, run_chain
+from emnuke.metamodels.pipeline import _factory, configure, run_chain, THERMAL_NAMES
 from emnuke.operating import THETA_BOUNDS, OperatingPoint
 
 #: candidats multiphysiques : étiquette → spécification `MultiphysicsMetamodel`
@@ -87,7 +87,7 @@ DEFAULT_CANDIDATES = (
 #: candidats réservés au jeu jouet : `CalibratedPhysics` reproduit le jouet
 #: (loi keff ≈ 1, forme axiale cosinus, constantes de contre-réaction du jouet)
 #: et ne produit pas les grandeurs statistiques MC (keff_std,
-#: linear_power_std_w_m) — non applicable aux jeux OpenMC (143 colonnes)
+#: linear_power_std_w_m) — non applicable aux jeux OpenMC (163 colonnes)
 TOY_ONLY = ("M:physique",)
 
 #: familles mono-physiques utilisables dans la chaîne « C » (PCE exclue :
@@ -263,7 +263,7 @@ def fit_predict_chain(ds, family: str, theta_fit, theta_eval, max_pairs: int | N
     for solver in ds.solver_names:
         kind = family
         if family == "pinn":
-            kind = "pinn" if solver == "thermal_rod_1d" else "ridge"
+            kind = "pinn" if solver in THERMAL_NAMES else "ridge"
         mm = _factory(kind)
         configure(mm, ds, solver)
         X, Y = pairs_subset(ds, solver, theta_fit)
@@ -495,7 +495,7 @@ def _drop_toy_only(labels: list[str], neutronique: str) -> tuple[list[str], list
     """Sépare (conservés, exclus) les candidats réservés au jouet.
 
     `M:physique` (CalibratedPhysics) reproduit la neutronique du jouet ; sur un
-    jeu OpenMC il ne peut pas produire les 143 colonnes attendues (grandeurs
+    jeu OpenMC il ne peut pas produire les 163 colonnes attendues (grandeurs
     statistiques MC absentes) et n'aurait pas de sens physique.
     """
     kept = [l for l in labels if l not in TOY_ONLY or neutronique == "toy"]

@@ -50,6 +50,11 @@ class ConductionPINN(Metamodel):
     T via la chute analytique gaine + jeu, la moyenne surfacique de u (Simpson)
     et u(0). `n_avg_radii` est arrondi à un nombre impair (intervalles pairs)
     pour la quadrature de Simpson.
+
+    Les colonnes de Y sont lues **par nom de champ** (`output_fields`, ordre
+    alphabétique) : si le jeu de données contient `ring_temperatures`
+    (n_rings = 1 pour ce PINN, qui remplace le solveur mono-anneau), la
+    colonne reproduit la moyenne surfacique.
     """
 
     def __init__(
@@ -99,19 +104,53 @@ class ConductionPINN(Metamodel):
         super().__init__(**kwargs)
 
     # ------------------------------------------------------------------ utilitaires
-    @staticmethod
-    def _expand(X: np.ndarray, Y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Aplaties (n, 40) → paires nodales (n*20, 2) ; (n, 2) inchangées."""
+    def _field_offsets(self, n_nodes: int) -> dict[str, tuple[int, int]]:
+        """(début, largeur) de chaque champ de sortie dans Y aplati.
+
+        Largeurs depuis `output_shapes` quand il est aligné sur
+        `output_fields` (sinon tous les champs valent `n_nodes`, contrat
+        historique (t_fuel_avg, t_fuel_center)).
+        """
+        if len(self.output_shapes) == len(self.output_fields):
+            largeurs = [
+                int(np.prod(s)) if s else 1 for s in self.output_shapes
+            ]
+        else:
+            largeurs = [n_nodes] * len(self.output_fields)
+        out: dict[str, tuple[int, int]] = {}
+        col = 0
+        for nom, largeur in zip(self.output_fields, largeurs):
+            out[nom] = (col, largeur)
+            col += largeur
+        return out
+
+    def _n_rings(self) -> int:
+        """Nombre d'anneaux de `ring_temperatures` (0 si champ absent)."""
+        if "ring_temperatures" not in self.output_fields:
+            return 0
+        i = self.output_fields.index("ring_temperatures")
+        forme = self.output_shapes[i] if i < len(self.output_shapes) else ()
+        return forme[-1] if len(forme) > 1 else 1
+
+    def _expand(self, X: np.ndarray, Y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Aplaties (n, 2·n_nodes) → paires nodales (n·n_nodes, 2) ; (n, 2) inchangées.
+
+        Les colonnes de Y sont sélectionnées par nom de champ : le PINN n'utilise
+        que (t_fuel_avg_k, t_fuel_center_k) ; `ring_temperatures` est ignorée
+        (elle reproduit la moyenne à n_rings = 1).
+        """
         X = np.asarray(X, dtype=float)
         Y = np.asarray(Y, dtype=float)
         if X.shape[1] == 2:
             return X, Y
-        n_nodes = X.shape[1] // 2  # entrées : q[0..19], t_co[0..19]
+        n_nodes = X.shape[1] // 2  # entrées : q[0..n_nodes], t_co[0..n_nodes]
         q = X[:, :n_nodes]
         t_co = X[:, n_nodes:]
-        # Y : t_avg[0..19], t_center[0..19]
-        avg = Y[:, :n_nodes]
-        cen = Y[:, n_nodes:]
+        decalages = self._field_offsets(n_nodes)
+        c0, _ = decalages["t_fuel_avg_k"]
+        c1, _ = decalages["t_fuel_center_k"]
+        avg = Y[:, c0 : c0 + n_nodes]
+        cen = Y[:, c1 : c1 + n_nodes]
         return (
             np.column_stack([q.ravel(), t_co.ravel()]),
             np.column_stack([avg.ravel(), cen.ravel()]),
@@ -286,6 +325,26 @@ class ConductionPINN(Metamodel):
         u_area = np.sum(u * (2.0 * rho[None, :]) * w[None, :], axis=1)
         return u_area, u[:, 0]
 
+    def _assemble(self, t_avg: np.ndarray, t_cen: np.ndarray) -> np.ndarray:
+        """Colonnes de Y dans l'ordre de `output_fields`.
+
+        `t_avg` / `t_cen` : (n, n_nodes) ou (n,) selon le mode d'entrée ;
+        `ring_temperatures` (n_rings = 1) reproduit la moyenne surfacique.
+        """
+        n_rings = self._n_rings()
+        cols = []
+        for nom in self.output_fields:
+            if nom == "t_fuel_avg_k":
+                v = t_avg
+            elif nom == "t_fuel_center_k":
+                v = t_cen
+            elif nom == "ring_temperatures":
+                v = np.repeat(np.asarray(t_avg)[:, :, None], n_rings, axis=2)
+            else:
+                raise ValueError(f"champ de sortie inconnu pour le PINN : {nom!r}")
+            cols.append(np.asarray(v).reshape(v.shape[0], -1))
+        return np.concatenate(cols, axis=1)
+
     def predict(self, X: np.ndarray) -> np.ndarray:
         X = np.asarray(X, dtype=float)
         if X.shape[1] == 2:
@@ -293,8 +352,8 @@ class ConductionPINN(Metamodel):
             u_area, u_cen = self._avg_center(self._profile(q, t_co))
             t_surf = self._surface(q, t_co)
             dt = self._delta_t(q)
-            return np.column_stack([t_surf + dt * u_area, t_surf + dt * u_cen])
-        # paires aplaties (n, 40) : q[0..19], t_co[0..19] → (avg[20], center[20])
+            return self._assemble(t_surf + dt * u_area, t_surf + dt * u_cen)
+        # paires aplaties (n, 2·n_nodes) : q[0..n_nodes], t_co[n_nodes..]
         n_nodes = X.shape[1] // 2
         q = X[:, :n_nodes].ravel()
         t_co = X[:, n_nodes:].ravel()
@@ -304,4 +363,4 @@ class ConductionPINN(Metamodel):
         u_area = np.sum(u * (2.0 * rho) * w, axis=2)
         t_surf = self._surface(q, t_co).reshape(-1, n_nodes)
         dt = self._delta_t(q).reshape(-1, n_nodes)
-        return np.concatenate([t_surf + dt * u_area, t_surf + dt * u[:, :, 0]], axis=1)
+        return self._assemble(t_surf + dt * u_area, t_surf + dt * u[:, :, 0])

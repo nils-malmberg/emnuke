@@ -28,7 +28,7 @@ args = ap.parse_args()
 N = 20
 z = (np.arange(N) + 0.5) / N
 inputs = {
-    "t_fuel_avg_k": np.linspace(850, 1100, N),
+    "ring_temperatures": np.linspace(850, 1100, N)[:, None],  # n_rings = 1
     "t_clad_outer_k": np.linspace(570, 610, N),
     "t_coolant_k": np.linspace(565, 600, N),
     "rho_coolant_kg_m3": np.linspace(740, 680, N),

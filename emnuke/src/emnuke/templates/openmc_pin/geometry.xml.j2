@@ -1,7 +1,9 @@
 <?xml version="1.0"?>
 <geometry>
 {% for n in nodes %}
-  <cell id="{{ n.fuel_cell }}" name="fuel_{{ n.i }}" material="{{ fuel_mat }}" temperature="{{ '%.6g'|format(n.t_fuel) }}" region="-{{ s_fuel }} {{ n.zlo }} -{{ n.zhi }}" />
+{% for r in n.rings %}
+  <cell id="{{ r.cell }}" name="fuel_{{ n.i }}_r{{ r.ring }}" material="{{ fuel_mat }}" temperature="{{ '%.6g'|format(r.temperature) }}" region="{{ r.region }}" />
+{% endfor %}
   <cell id="{{ n.gap_cell }}" name="gap_{{ n.i }}" material="void" region="{{ s_fuel }} -{{ s_clad_in }} {{ n.zlo }} -{{ n.zhi }}" />
   <cell id="{{ n.clad_cell }}" name="clad_{{ n.i }}" material="{{ clad_mat }}" temperature="{{ '%.6g'|format(n.t_clad) }}" region="{{ s_clad_in }} -{{ s_clad_out }} {{ n.zlo }} -{{ n.zhi }}" />
   <cell id="{{ n.water_cell }}" name="water_{{ n.i }}" material="{{ n.water_mat }}" temperature="{{ '%.6g'|format(n.t_water) }}" region="{{ s_clad_out }} {{ x_min }} -{{ x_max }} {{ y_min }} -{{ y_max }} {{ n.zlo }} -{{ n.zhi }}" />
@@ -16,5 +18,8 @@
   <surface id="{{ y_max }}" type="y-plane" coeffs="{{ '%.8g'|format(half_pitch) }}" boundary="reflective" />
 {% for k in range(n_nodes + 1) %}
   <surface id="{{ z_first + k }}" type="z-plane" coeffs="{{ '%.8g'|format(k * dz_cm) }}" boundary="{{ 'vacuum' if (k == 0 or k == n_nodes) else 'transmission' }}" />
+{% endfor %}
+{% for s in ring_surfaces %}
+  <surface id="{{ s.id }}" type="z-cylinder" coeffs="0.0 0.0 {{ '%.8g'|format(s.radius) }}" />
 {% endfor %}
 </geometry>

@@ -7,14 +7,16 @@ extrait ``FINAL KEFF=`` du listing et vérifie la terminaison normale.
 
 Choix de modélisation (simplifications assumées) :
 - pincell 2D mono-maille, frontières réfléchissantes (maille infinie) ;
-- 4 régions : combustible, gap quasi-vide, gaine Zr, eau — même géométrie
-  radiale que le solveur OpenMC ;
+- combustible découpé en ``n_rings`` anneaux radiaux équidistants, puis gap
+  quasi-vide, gaine Zr, eau — même géométrie radiale que le solveur OpenMC ;
 - transport déterministe : flux d'auto-écrantage SYBILT, tables de probabilité
   (USS, méthode des sous-groupes, CALENDF), probabilités de collision (CP),
   valeur propre k (FLU TYPE K) ;
 - bibliothèque JEFF-3.1.1 / SHEM-295 (``DLIB_295``), 295 groupes ;
-- une température par région (pas de profil radial), densités imposées par
-  l'utilisateur (pas de combustion, pas de retour thermohydraulique).
+- une température par anneau de combustible (moyenne axiale du champ
+  ``ring_temperatures``) ; gaine et réfrigérant en température moyenne axiale
+  (les champs axiaux des solveurs thermiques sont moyennés) ; densités imposées
+  par l'utilisateur (pas de combustion, pas de retour thermohydraulique).
 
 Validation (voir docs/dragon.md) :
 - plomberie sous-processus : banc Rowland ECCO 1962 rejoué (keff 1,388335
@@ -114,6 +116,7 @@ class DragonConfig:
     r_fuel_cm: float = 0.41
     r_clad_in_cm: float = 0.418
     r_clad_out_cm: float = 0.475
+    n_rings: int = 1  # anneaux radiaux de combustible (température par anneau)
     # --- matériaux
     enrichment_wpercent: float = 3.0
     fuel_density_g_cm3: float = 10.4
@@ -139,22 +142,58 @@ class DragonConfig:
 
 
 def _as_scalar(inputs: Fields, key: str) -> float:
-    """Lit une entrée scalaire (solveur 2D mono-maille, pas de dimension axiale)."""
+    """Lit une entrée scalaire (solveur 2D mono-maille, pas de dimension axiale).
+
+    Accepte un scalaire (taille 1) ou un champ axial ``(n_mailles,)`` produit
+    par les solveurs thermiques : la moyenne axiale est alors prise,
+    homogénéisation légitime pour le modèle 2D mono-maille. Les formes 2D ou
+    vides sont refusées.
+    """
     arr = np.asarray(inputs[key], dtype=float)
-    if arr.size != 1:
+    if arr.size == 1:
+        value = float(arr.ravel()[0])
+    elif arr.ndim == 1 and arr.size > 0:
+        value = float(arr.mean())
+    else:
         raise ValueError(
-            f"{key} doit être un scalaire (solveur 2D mono-maille), reçu {arr.shape}"
+            f"{key} doit être un scalaire ou un champ axial (n_mailles,), "
+            f"reçu {arr.shape}"
         )
-    value = float(arr.ravel()[0])
     if not np.isfinite(value):
         raise ValueError(f"{key} contient une valeur non finie")
     return value
 
 
+def _ring_temperatures(inputs: Fields, n_rings: int) -> np.ndarray:
+    """Lit les températures d'anneau sous forme de vecteur ``(n_rings,)``.
+
+    Accepte la forme ``(n_mailles, n_rings)`` — moyenne axiale de chaque
+    anneau, le solveur DRAGON étant 2D mono-maille — ou directement
+    ``(n_rings,)``.
+    """
+    if n_rings < 1:
+        raise ValueError(f"n_rings doit valoir au moins 1, reçu {n_rings}")
+    arr = np.asarray(inputs["ring_temperatures"], dtype=float)
+    if arr.shape == (n_rings,):
+        rings = arr
+    elif arr.ndim == 2 and arr.shape[1] == n_rings:
+        rings = arr.mean(axis=0)
+    else:
+        raise ValueError(
+            f"ring_temperatures doit avoir la forme (n_mailles, {n_rings}) ou "
+            f"({n_rings},), reçu {arr.shape}"
+        )
+    if not np.all(np.isfinite(rings)):
+        raise ValueError("ring_temperatures contient une valeur non finie")
+    if np.any(rings <= 0.0):
+        raise ValueError("ring_temperatures doit être strictement positive")
+    return rings
+
+
 class DragonSolver(Solver):
     name = "dragon_pin_2d"
     inputs = (
-        "t_fuel_avg_k",
+        "ring_temperatures",
         "t_clad_outer_k",
         "t_coolant_k",
         "rho_coolant_kg_m3",
@@ -182,12 +221,14 @@ class DragonSolver(Solver):
     # ------------------------------------------------------------- contexte
     def _context(self, inputs: Fields) -> dict:
         c = self.config
-        t_fuel = _as_scalar(inputs, "t_fuel_avg_k")
+        rings = _ring_temperatures(inputs, c.n_rings)
         t_clad = _as_scalar(inputs, "t_clad_outer_k")
         t_water = _as_scalar(inputs, "t_coolant_k")
         rho_water = _as_scalar(inputs, "rho_coolant_kg_m3") / 1000.0  # g/cm3
 
         # garde-fous structurels
+        if c.n_rings < 1:
+            raise ValueError(f"n_rings doit valoir au moins 1, reçu {c.n_rings}")
         if not 0.0 < c.r_fuel_cm < c.r_clad_in_cm < c.r_clad_out_cm < c.pitch_cm / 2.0:
             raise ValueError(
                 "rayons incohérents : 0 < r_fuel < r_clad_in < r_clad_out < pitch/2 attendu"
@@ -199,7 +240,6 @@ class DragonSolver(Solver):
         if min(c.fuel_density_g_cm3, c.clad_density_g_cm3, rho_water) <= 0.0:
             raise ValueError("les densités doivent être strictement positives")
         for name, t in (
-            ("t_fuel_avg_k", t_fuel),
             ("t_clad_outer_k", t_clad),
             ("t_coolant_k", t_water),
         ):
@@ -211,16 +251,21 @@ class DragonSolver(Solver):
         water = water_atom_densities(rho_water)
 
         return dict(
-            titre=f"EMNUKE UO2 e{c.enrichment_wpercent:g} T{t_fuel:.0f}",
+            titre=f"EMNUKE UO2 e{c.enrichment_wpercent:g} T{rings.mean():.0f}",
             fichier_biblio=c.library_file,
             an2d=12,
             densur=20.0,
+            n_rings=c.n_rings,
             pitch=_dragon_num(c.pitch_cm),
+            # rayons des interfaces inter-anneaux (0 en interne, r_fuel en externe)
+            rayons=[
+                _dragon_num(c.r_fuel_cm * j / c.n_rings) for j in range(1, c.n_rings)
+            ],
             r_fuel=_dragon_num(c.r_fuel_cm),
             r_clad_in=_dragon_num(c.r_clad_in_cm),
             r_clad_out=_dragon_num(c.r_clad_out_cm),
-            t_fuel=f"{t_fuel:.1f}",
-            t_gap=f"{t_fuel:.1f}",  # gap quasi-vide : la température n'y joue aucun rôle
+            t_anneaux=[f"{t:.1f}" for t in rings],  # intérieur → extérieur
+            t_gap=f"{rings.mean():.1f}",  # gap quasi-vide : température sans rôle
             t_clad=f"{t_clad:.1f}",
             t_eau=f"{t_water:.1f}",
             densite_comb=_dragon_num(c.fuel_density_g_cm3),

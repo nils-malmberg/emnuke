@@ -79,10 +79,35 @@ Points de syntaxe CLE-2000 (validés par exécution, pas par documentation) :
 ## Solveur `emnuke`
 
 `emnuke.solvers.DragonSolver` suit le contrat `Solver` existant (même pattern
-que `OpenMCSolver`) : 4 entrées scalaires (`t_fuel_avg_k`,
-`t_clad_outer_k`, `t_coolant_k`, `rho_coolant_kg_m3`), une sortie (`keff`).
-`DragonConfig` (dataclass figée) porte la géométrie, les matériaux, la
-bibliothèque et les chemins d'installation.
+que `OpenMCSolver`) : entrées `ring_temperatures` (forme `(n_mailles,
+n_rings)`, une température par anneau de combustible), `t_clad_outer_k`,
+`t_coolant_k`, `rho_coolant_kg_m3` — ces trois derniers acceptent un scalaire
+ou un **champ axial** `(n_mailles,)` produit par les solveurs thermiques, que
+le solveur moyenne (homogénéisation légitime pour le modèle 2D mono-maille) ;
+une sortie (`keff`). `DragonConfig` (dataclass figée) porte la géométrie
+(`n_rings` inclus), les matériaux, la bibliothèque et les chemins
+d'installation.
+
+### Couplage 2D : `build_solvers(neutronique="dragon")`
+
+L'option `"dragon"` de `build_solvers` assemble la chaîne
+`[channel_1d, thermal_rod_*, dragon_pin_2d]` (comme `"openmc"`, `work_dir` est
+obligatoire ; `dragon_kwargs` surcharge `DragonConfig` : `executable`,
+`threads`, `timeout_s`…). Avec `thermal="fv"` et `n_rings > 1`, le solveur
+thermique fournit la température moyenne de chaque anneau et le template
+DRAGON place un matériau à cette température par anneau
+(`CARCEL n_rings+2`, `RADIUS` aux interfaces, un `MIX` par région).
+
+**Sémantique de convergence** : `DragonSolver` ne produit que `keff` — rien ne
+met `linear_power_w_m` à jour, donc le résidu de Picard est nul dès
+l'itération 1 (convergence triviale). C'est la sémantique attendue d'un
+évaluateur déterministe 2D sans dimension axiale : keff est évalué sur le
+champ de températures induit par la puissance prescrite par θ.
+
+Run de cohérence du câblage (θ par défaut : 65 kW, 0,30 kg/s, 565 K, e3.0) :
+combustible à 996 K en moyenne axiale, eau à 584 K / 700 kg/m³ →
+keff = **1,307246**, soit −1 873 pcm vs la référence 600 K — cohérent avec
+l'effet Doppler du $^{238}$U sur ~400 K d'écart de température.
 
 Contrat d'exécution par sous-processus :
 
@@ -156,11 +181,12 @@ valeur absolute est requise.
 
 ## Limites et perspectives
 
-- une température par région (pas de profil radial de température dans le
-  combustible) ;
+- une température par anneau (pas de profil radial *interne* à l'anneau ; le
+  profil EF k(T) dans le combustible reste une perspective) ;
 - densités imposées par l'utilisateur : pas de combustion (pas d'évolution des
   isotopes) ni de retour thermohydraulique ;
-- mono-maille 2D (X-Y) : pas de couplage axial ni de maille multiple ;
-- perspectives : profil radial EF k(T), couplage 2D neutronique ↔ thermique
-  radiale ↔ canal axial, remplacement d'OpenMC par DRAGON dans la chaîne « C »
-  du benchmark (suppression du plancher statistique).
+- mono-maille 2D (X-Y) : la dimension axiale est moyennée (pas de couplage
+  axial ni de maille multiple) ;
+- perspectives : profil EF k(T), remplacement d'OpenMC par DRAGON dans la
+  chaîne « C » du benchmark (suppression du plancher statistique), option
+  `"dragon"` dans les choix `--neutronique` du DOE.

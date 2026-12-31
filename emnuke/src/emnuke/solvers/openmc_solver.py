@@ -10,7 +10,11 @@ Choix de modélisation (simplifications assumées) :
 - frontières réflectives sur les côtés, fuite (vide) en haut et en bas ;
 - jeu pastille-gaine traité comme du vide ;
 - gaine à la température de sa paroi externe ;
-- compositions en nucléides simples (O16 seul, H1 seul).
+- compositions en nucléides simples (O16 seul, H1 seul) ;
+- combustible découpé en `n_rings` anneaux radiaux concentriques (défaut 1),
+  chacun à sa température `ring_temperatures[:, j]` (moyenne axiale fournie par
+  le solveur thermique) ; le tally `kappa-fission` est biné par couple
+  (maille, anneau) et la puissance par maille sommée sur les anneaux.
 """
 from __future__ import annotations
 
@@ -60,6 +64,8 @@ class OpenMCConfig:
     r_fuel_cm: float = 0.41
     r_clad_in_cm: float = 0.418
     r_clad_out_cm: float = 0.475
+    # nombre d'anneaux radiaux de combustible (température par anneau)
+    n_rings: int = 1
     # --- matériaux
     power_per_rod_w: float = 65e3
     enrichment_wpercent: float = 3.0
@@ -87,11 +93,16 @@ class OpenMCConfig:
 
 
 def normalize_power(kappa_mean: np.ndarray, power_per_rod_w: float, dz_m: float) -> np.ndarray:
-    """Convertit un tally kappa-fission par maille en puissance linéique (W/m).
+    """Convertit un tally kappa-fission en puissance linéique (W/m).
 
+    `kappa_mean` est biné par maille (forme (n,)) ou par couple
+    (maille, anneau) (forme (n, n_rings)) ; dans le second cas les anneaux
+    sont sommés, la puissance linéique étant radialement intégrée.
     La somme de q' * dz sur le crayon vaut exactement `power_per_rod_w`.
     """
     kappa_mean = np.asarray(kappa_mean, dtype=float)
+    if kappa_mean.ndim == 2:
+        kappa_mean = kappa_mean.sum(axis=1)
     return power_per_rod_w * kappa_mean / (kappa_mean.sum() * dz_m)
 
 
@@ -104,11 +115,21 @@ def _as_nodes(inputs: Fields, key: str, n: int) -> np.ndarray:
     return arr
 
 
+def _as_rings(inputs: Fields, key: str, n: int, n_rings: int) -> np.ndarray:
+    """Températures par maille et par anneau, forme (n, n_rings)."""
+    arr = np.asarray(inputs[key], dtype=float)
+    if arr.shape != (n, n_rings):
+        raise ValueError(f"{key} doit avoir la forme ({n}, {n_rings}), reçu {arr.shape}")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError(f"{key} contient des valeurs non finies")
+    return arr
+
+
 class OpenMCSolver(Solver):
     name = "openmc_pin_3d"
     # `linear_power_w_m` sert uniquement à placer la source initiale de neutrons
     inputs = (
-        "t_fuel_avg_k",
+        "ring_temperatures",
         "t_clad_outer_k",
         "t_coolant_k",
         "rho_coolant_kg_m3",
@@ -128,12 +149,37 @@ class OpenMCSolver(Solver):
         self.write_inputs(inputs, run_dir)
         self._execute(run_dir)
         kappa, kappa_std, keff, keff_std = self._read_statepoint(run_dir)
+        # le tally est aplati dans l'ordre des bins : maille majeure, anneau mineure
+        kappa = np.asarray(kappa, dtype=float).ravel()
+        kappa_std = np.asarray(kappa_std, dtype=float).ravel()
+        if cfg.n_rings == 1:
+            if kappa.shape != (cfg.n_nodes,):
+                raise ValueError(
+                    f"tally kappa-fission de taille {kappa.size} attendu "
+                    f"{cfg.n_nodes} pour n_rings = 1"
+                )
+            kappa = kappa[:, None]
+            kappa_std = kappa_std[:, None]
+        else:
+            if kappa.shape != (cfg.n_nodes * cfg.n_rings,):
+                raise ValueError(
+                    f"tally kappa-fission de taille {kappa.size} attendu "
+                    f"{cfg.n_nodes * cfg.n_rings} pour (n_nodes, n_rings) = "
+                    f"({cfg.n_nodes}, {cfg.n_rings})"
+                )
+            kappa = kappa.reshape(cfg.n_nodes, cfg.n_rings)
+            kappa_std = kappa_std.reshape(cfg.n_nodes, cfg.n_rings)
 
         dz_m = cfg.height_cm / 100.0 / cfg.n_nodes
         q = normalize_power(kappa, cfg.power_per_rod_w, dz_m)
-        # écart-type ramené à l'échelle de q, en négligeant la corrélation
+        # écart-type ramené à l'échelle de q : addition de variance des bins du
+        # tally (bins traités comme non corrélés), en négligeant la corrélation
         # introduite par la normalisation
-        q_std = cfg.power_per_rod_w * np.asarray(kappa_std) / (kappa.sum() * dz_m)
+        q_std = (
+            cfg.power_per_rod_w
+            * np.sqrt((kappa_std**2).sum(axis=1))
+            / (kappa.sum() * dz_m)
+        )
         if not cfg.keep_files:
             shutil.rmtree(run_dir, ignore_errors=True)
         return {
@@ -152,25 +198,64 @@ class OpenMCSolver(Solver):
     def _context(self, inputs: Fields) -> dict:
         c = self.config
         n = c.n_nodes
-        t_fuel = _as_nodes(inputs, "t_fuel_avg_k", n)
+        n_rings = c.n_rings
+        if n_rings < 1:
+            raise ValueError(f"n_rings doit valoir au moins 1, reçu {n_rings}")
+        rings_t = _as_rings(inputs, "ring_temperatures", n, n_rings)
         t_clad = _as_nodes(inputs, "t_clad_outer_k", n)
         t_water = _as_nodes(inputs, "t_coolant_k", n)
         rho = _as_nodes(inputs, "rho_coolant_kg_m3", n)
+        if not 0.0 < c.r_fuel_cm < c.r_clad_in_cm < c.r_clad_out_cm < c.pitch_cm / 2.0:
+            raise ValueError(
+                "rayons incohérents : 0 < r_fuel < r_clad_in < r_clad_out < pitch/2 attendu"
+            )
 
+        # surfaces de séparation entre anneaux (rayons intermédiaires), placées
+        # après les plans z pour ne heurter aucun identifiant existant
+        ring_surfaces = [
+            dict(id=Z_FIRST + n + 1 + j, radius=c.r_fuel_cm * (j + 1) / n_rings)
+            for j in range(max(n_rings - 1, 0))
+        ]
+
+        # pas d'identifiants : n_rings cellules de combustible + gap + gaine
+        # + eau par maille, plus un identifiant de réserve
+        stride = n_rings + 4
         nodes = []
         for i in range(n):
-            base = CELL_FIRST + 10 * i
+            base = CELL_FIRST + stride * i
+            ring_cells = []
+            for j in range(n_rings):
+                zlo, zhi = Z_FIRST + i, Z_FIRST + i + 1
+                if j == 0:
+                    # anneau interne : de l'axe à sa surface extérieure
+                    outer = ring_surfaces[0]["id"] if n_rings > 1 else S_FUEL
+                    region = f"-{outer} {zlo} -{zhi}"
+                elif j == n_rings - 1:
+                    # anneau externe : entre sa surface interne et r_fuel
+                    region = f"{ring_surfaces[j - 1]['id']} -{S_FUEL} {zlo} -{zhi}"
+                else:
+                    region = (
+                        f"{ring_surfaces[j - 1]['id']} -{ring_surfaces[j]['id']} "
+                        f"{zlo} -{zhi}"
+                    )
+                ring_cells.append(
+                    dict(
+                        ring=j,
+                        cell=base + 1 + j,
+                        temperature=float(rings_t[i, j]),
+                        region=region,
+                    )
+                )
             nodes.append(
                 dict(
                     i=i,
-                    fuel_cell=base + 1,
-                    gap_cell=base + 2,
-                    clad_cell=base + 3,
-                    water_cell=base + 4,
+                    rings=ring_cells,
+                    gap_cell=base + 1 + n_rings,
+                    clad_cell=base + 2 + n_rings,
+                    water_cell=base + 3 + n_rings,
                     water_mat=WATER_MAT_FIRST + i,
                     zlo=Z_FIRST + i,
                     zhi=Z_FIRST + i + 1,
-                    t_fuel=float(t_fuel[i]),
                     t_clad=float(t_clad[i]),
                     t_water=float(t_water[i]),
                     rho_g_cm3=float(rho[i]) / 1000.0,
@@ -191,6 +276,10 @@ class OpenMCSolver(Solver):
             entropy=c.entropy,
             nodes=nodes,
             n_nodes=n,
+            n_rings=n_rings,
+            ring_surfaces=ring_surfaces,
+            # bins du tally kappa-fission : ordre maille majeure, anneau mineure
+            fuel_cells=[r["cell"] for nd in nodes for r in nd["rings"]],
             height_cm=c.height_cm,
             dz_cm=c.height_cm / n,
             half_pitch=c.pitch_cm / 2.0,

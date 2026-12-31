@@ -37,6 +37,9 @@ L'état convergé compte **122 grandeurs** sur le jeu jouet : 2 scalaires
 (puissance linéaire, températures combustible/gaine/eau, densité du
 réfrigérant) ; le jeu de référence OpenMC ajoute 2 grandeurs d'incertitude
 (écart-type de $k_{\text{eff}}$ et de la puissance linéaire), soit 143.
+Avec la thermique multi-anneaux (`thermal="fv", n_rings > 1`) s'ajoute le
+champ `ring_temperatures` ($n_{\text{rings}} \times 20$), qui alimente le
+profil radial de température transmis à OpenMC et à DRAGON.
 
 ## Familles de métamodèles comparées
 

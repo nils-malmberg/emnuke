@@ -24,10 +24,11 @@ Différences avec l'analytique :
   cellules) ; à conductivité constante et maillage fin, le solveur récupère
   la solution analytique (test de conformité).
 
-Mêmes entrées/sorties que `ThermalRodSolver` : le solveur s'injecte
-directement dans la boucle de Picard. La méthode `ring_temperatures` fournit
-en outre les températures moyennes par anneaux concentriques — entrée du
-couplage 2D neutronique ↔ thermique (Phase 2).
+Mêmes entrées que `ThermalRodSolver`, plus `ring_temperatures` en sortie :
+le solveur s'injecte directement dans la boucle de Picard. Les températures
+moyennes par anneaux concentriques (Phase 2 — couplage 2D neutronique ↔
+thermique) sont agrégées depuis le profil résolu, sans solve supplémentaire ;
+la méthode `ring_temperatures` fournit en outre un nombre d'anneaux quelconque.
 """
 from __future__ import annotations
 
@@ -58,6 +59,9 @@ class FVRodParams:
     #: boucle de substitution successive sur k(T)
     max_iter: int = 60
     tol_k: float = 1e-6
+    #: anneaux concentriques du combustible pour `ring_temperatures`
+    #: (Phase 2 : un matériau UO₂ par anneau côté neutronique)
+    n_rings: int = 1
 
 
 class ThermalFVSolver(Solver):
@@ -65,13 +69,14 @@ class ThermalFVSolver(Solver):
 
     Entrées : `linear_power_w_m` (P' [W/m] par nœud axial), `t_clad_outer_k`
     (T en surface externe de gaine [K]). Sorties : `t_fuel_avg_k` (moyenne
-    volumique du combustible) et `t_fuel_center_k` (axe), par nœud — même
-    contrat que `ThermalRodSolver`.
+    volumique du combustible), `t_fuel_center_k` (axe) et `ring_temperatures`
+    (n_nodes, n_rings) — températures moyennes par anneaux concentriques,
+    entrée du couplage 2D neutronique ↔ thermique.
     """
 
     name = "thermal_rod_fv"
     inputs = ("linear_power_w_m", "t_clad_outer_k")
-    outputs = ("t_fuel_avg_k", "t_fuel_center_k")
+    outputs = ("t_fuel_avg_k", "t_fuel_center_k", "ring_temperatures")
 
     def __init__(self, params: FVRodParams | None = None):
         self.params = params or FVRodParams()
@@ -79,6 +84,11 @@ class ThermalFVSolver(Solver):
             raise ValueError(
                 "n_fuel_cells et n_clad_cells doivent être ≥ 2 "
                 "(conductances internes requises)"
+            )
+        if not 1 <= self.params.n_rings <= self.params.n_fuel_cells:
+            raise ValueError(
+                f"n_rings doit être dans [1, {self.params.n_fuel_cells}], "
+                f"reçu {self.params.n_rings}"
             )
         self._build_mesh()
 
@@ -105,6 +115,27 @@ class ThermalFVSolver(Solver):
         self._r_half_fuel = 0.5 * self._df / (2.0 * np.pi * p.r_fuel_m)
         self._r_half_clad = 0.5 * self._dc / (2.0 * np.pi * p.r_clad_in_m)
         self._r_gap = 1.0 / (2.0 * np.pi * p.r_fuel_m * p.h_gap_w_m2_k)
+        # matrice d'agrégation volumique des anneaux du combustible
+        self._ring_w = self._ring_weights(p.n_rings)
+
+    # ---------------------------------------------------- agrégation anneaux
+    def _ring_weights(self, n_rings: int) -> np.ndarray:
+        """Poids volumiques (n_fuel_cells, n_rings) pour agréger un profil.
+
+        Colonne r : volume des cellules combustibles dont le centre tombe dans
+        l'anneau [r·r_fuel/n_rings, (r+1)·r_fuel/n_rings], normalisé (la
+        somme d'une colonne vaut 1 → moyenne volumique de l'anneau).
+        """
+        edges = np.linspace(0.0, self.params.r_fuel_m, n_rings + 1)
+        ring_of = np.clip(
+            np.searchsorted(edges, self._cf, side="right") - 1, 0, n_rings - 1
+        )
+        w = np.where(
+            ring_of[:, None] == np.arange(n_rings)[None, :],
+            self._vf[:, None],
+            0.0,
+        )
+        return w / w.sum(axis=0)
 
     # ------------------------------------------------------------------- solve
     def _solve_one(self, q_lw_m: float, t_co: float):
@@ -168,11 +199,18 @@ class ThermalFVSolver(Solver):
         q = np.asarray(inputs["linear_power_w_m"], dtype=float)
         t_co = np.asarray(inputs["t_clad_outer_k"], dtype=float)
         n = q.size
+        nf = self.params.n_fuel_cells
         t_avg = np.empty(n)
         t_center = np.empty(n)
+        rings = np.empty((n, self.params.n_rings))
         for i in range(n):
-            t_avg[i], t_center[i], _ = self._solve_one(float(q[i]), float(t_co[i]))
-        return {"t_fuel_avg_k": t_avg, "t_fuel_center_k": t_center}
+            t_avg[i], t_center[i], t = self._solve_one(float(q[i]), float(t_co[i]))
+            rings[i] = t[:nf] @ self._ring_w
+        return {
+            "t_fuel_avg_k": t_avg,
+            "t_fuel_center_k": t_center,
+            "ring_temperatures": rings,
+        }
 
     # ------------------------------------------------------- profil par anneau
     def ring_temperatures(self, inputs: Fields, n_rings: int) -> np.ndarray:
@@ -182,6 +220,9 @@ class ThermalFVSolver(Solver):
         anneau [i·r_fuel/n_rings, (i+1)·r_fuel/n_rings]. Nécessite
         `n_rings ≤ n_fuel_cells`. Sert d'entrée au couplage 2D (un matériau
         UO₂ par anneau dans OpenMC/DRAGON, avec la température de l'anneau).
+        Un nombre d'anneaux différent de `params.n_rings` est possible ici
+        (le solveur est refait par nœud) ; `run` fournit déjà celui des
+        paramètres.
         """
         p = self.params
         if not 1 <= n_rings <= p.n_fuel_cells:
@@ -190,15 +231,9 @@ class ThermalFVSolver(Solver):
             )
         q = np.asarray(inputs["linear_power_w_m"], dtype=float)
         t_co = np.asarray(inputs["t_clad_outer_k"], dtype=float)
-        edges = np.linspace(0.0, p.r_fuel_m, n_rings + 1)
-        ring_of = np.clip(
-            np.searchsorted(edges, self._cf, side="right") - 1, 0, n_rings - 1
-        )
+        w = self._ring_weights(n_rings)
         out = np.empty((q.size, n_rings))
         for i in range(q.size):
             _, _, t = self._solve_one(float(q[i]), float(t_co[i]))
-            tf = t[: p.n_fuel_cells]
-            for r in range(n_rings):
-                m = ring_of == r
-                out[i, r] = np.dot(tf[m], self._vf[m]) / self._vf[m].sum()
+            out[i] = t[: p.n_fuel_cells] @ w
         return out

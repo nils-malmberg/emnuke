@@ -56,11 +56,12 @@ def contexte(jeu):
 # ------------------------------------------------------- utilitaires jeu/layout
 def test_field_layout(jeu, contexte):
     M_all, layout, _, _ = contexte
-    assert sum(w for _, _, w in layout) == M_all.shape[1] == 122
+    assert sum(w for _, _, w in layout) == M_all.shape[1] == 142
     assert [name for name, _, _ in layout] == jeu.converged_names
     largeurs = {name: w for name, _, w in layout}
     assert largeurs["keff"] == 1 and largeurs["enthalpy_outlet_kj_kg"] == 1
-    assert largeurs["t_fuel_center_k"] == 20  # 6 champs × 20 nœuds + 2 scalaires
+    assert largeurs["t_fuel_center_k"] == 20  # 7 champs × 20 nœuds + 2 scalaires
+    assert largeurs["ring_temperatures"] == 20  # n_rings = 1 → aplatit en 20
 
 
 def test_split_cases(jeu):

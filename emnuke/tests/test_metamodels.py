@@ -230,8 +230,9 @@ def test_configure_from_dataset(petit_jeu):
     mm = Ridge()
     configure(mm, petit_jeu, "thermal_rod_1d")
     assert mm.input_fields == ("linear_power_w_m", "t_clad_outer_k")
-    assert mm.output_fields == ("t_fuel_avg_k", "t_fuel_center_k")
-    assert mm.output_shapes == ((20,), (20,))
+    # tri alphabétique : ring_temperatures (nœuds, 1) précède les deux champs
+    assert mm.output_fields == ("ring_temperatures", "t_fuel_avg_k", "t_fuel_center_k")
+    assert mm.output_shapes == ((20, 1), (20,), (20,))
     assert mm.name == "mm_thermal_rod_1d"
 
 
@@ -322,3 +323,32 @@ def test_pinn_expanded_pairs_and_run():
     out = p.run({"linear_power_w_m": q[0], "t_clad_outer_k": t_co[0]})
     assert set(out) == {"t_fuel_avg_k", "t_fuel_center_k"}
     assert out["t_fuel_avg_k"].shape == (20,)
+
+
+def test_pinn_champs_anneaux():
+    """`ring_temperatures` (n_rings = 1) : colonnes lues par nom de champ
+    (ordre alphabétique : ring en tête), prédiction = moyenne surfacique
+    reproduite par anneau."""
+    from emnuke.metamodels.pinn import ConductionPINN
+
+    p = ConductionPINN(hidden=8, n_layers=1, n_collocation=16, n_steps=50, seed=0)
+    # contrat posé par `pipeline.configure` sur un jeu à anneaux
+    p.output_fields = ("ring_temperatures", "t_fuel_avg_k", "t_fuel_center_k")
+    p.output_shapes = ((20, 1), (20,), (20,))
+    rng = np.random.default_rng(4)
+    q = rng.uniform(15e3, 60e3, (5, 20))
+    t_co = rng.uniform(555.0, 580.0, (5, 20))
+    Xf = np.concatenate([q, t_co], axis=1)
+    # Y exact (u = 1 − ρ²) dans l'ordre ring | avg | cen, ring reproduisant avg
+    t_surf = p._surface(q, t_co)
+    dt = p._delta_t(q)
+    avg = t_surf + 0.5 * dt
+    cen = t_surf + dt
+    Y = np.concatenate([avg, avg, cen], axis=1)
+    p.fit(Xf, Y)
+    pred = p.predict(Xf)
+    assert pred.shape == (5, 60)
+    assert np.allclose(pred[:, :20], pred[:, 20:40])  # ring reproduit avg
+    out = p.run({"linear_power_w_m": q[0], "t_clad_outer_k": t_co[0]})
+    assert out["ring_temperatures"].shape == (20, 1)
+    assert np.allclose(out["ring_temperatures"][:, 0], out["t_fuel_avg_k"])

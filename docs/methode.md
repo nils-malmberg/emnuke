@@ -132,6 +132,18 @@ de sections efficaces). Simplifications assumées : pas de bore/réflecteur
 axial, O-16/H-1 seuls. La dispersion inter-graines (2–10 %) est traitée par
 le moyennage de Robbins-Monro décrit ci-dessus.
 
+### DRAGON (`DragonSolver`) — référence déterministe
+
+Transport déterministe 2D mono-maille (probabilités de collision, sous-groupes,
+JEFF-3.1.1/SHEM-295) via sous-processus CLE-2000 : ~10 s par appel sans bruit
+statistique, mais écart systématique de +150 à +450 pcm vs OpenMC (bibliothèques
+différentes), avec des sensibilités différentielles concordantes à 2,7–6 %.
+Entrées radiales : `ring_temperatures` (une température par anneau de
+combustible) ; les champs axiaux des solveurs thermique/canal sont moyennés.
+`build_solvers(theta, neutronique="dragon", work_dir=...)` ; comme il ne
+produit que $k_{\text{eff}}$, la boucle de Picard converge dès l'itération 1.
+Détails : [DRAGON 5.1](dragon.md).
+
 ## Modèle physique réduit calibré (`CalibratedPhysics`)
 
 Baseline « modèle physique simple vs métamodèle multiphysique » : **mêmes

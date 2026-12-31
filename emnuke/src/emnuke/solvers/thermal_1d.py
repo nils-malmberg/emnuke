@@ -26,7 +26,7 @@ class RodParams:
 class ThermalRodSolver(Solver):
     name = "thermal_rod_1d"
     inputs = ("linear_power_w_m", "t_clad_outer_k")
-    outputs = ("t_fuel_avg_k", "t_fuel_center_k")
+    outputs = ("t_fuel_avg_k", "t_fuel_center_k", "ring_temperatures")
 
     def __init__(self, params: RodParams | None = None):
         self.params = params or RodParams()
@@ -41,4 +41,9 @@ class ThermalRodSolver(Solver):
         t_fuel_surface = t_co + dt_clad + dt_gap
         t_center = t_fuel_surface + q / (4 * pi * p.k_fuel_w_m_k)
         t_avg = t_fuel_surface + q / (8 * pi * p.k_fuel_w_m_k)
-        return {"t_fuel_avg_k": t_avg, "t_fuel_center_k": t_center}
+        return {
+            "t_fuel_avg_k": t_avg,
+            "t_fuel_center_k": t_center,
+            # profil radialement plat : un seul anneau, égal à la moyenne
+            "ring_temperatures": t_avg[:, None],
+        }

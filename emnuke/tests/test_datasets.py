@@ -34,6 +34,38 @@ def test_build_solvers_toy():
     assert [s.name for s in solvers] == ["channel_1d", "thermal_rod_1d", "toy_neutronics"]
 
 
+def test_build_solvers_dragon(tmp_path):
+    op = OperatingPoint()
+    solvers = build_solvers(
+        op, neutronique="dragon", work_dir=tmp_path, dragon_kwargs={"threads": 4}
+    )
+    assert [s.name for s in solvers] == [
+        "channel_1d",
+        "thermal_rod_1d",
+        "dragon_pin_2d",
+    ]
+    cfg = solvers[2].config
+    assert cfg.n_rings == 1
+    assert cfg.enrichment_wpercent == op.enrichment_pct
+    assert cfg.pitch_cm == pytest.approx(op.pitch_m * 100)
+    assert cfg.r_fuel_cm == pytest.approx(0.41)
+    assert cfg.threads == 4  # pass-through dragon_kwargs
+    with pytest.raises(ValueError, match="work_dir"):
+        build_solvers(op, neutronique="dragon")
+
+
+def test_build_solvers_dragon_multi_ring(tmp_path):
+    solvers = build_solvers(
+        OperatingPoint(),
+        neutronique="dragon",
+        work_dir=tmp_path,
+        thermal="fv",
+        n_rings=2,
+    )
+    assert solvers[1].name == "thermal_rod_fv"
+    assert solvers[2].config.n_rings == 2
+
+
 def test_initial_state_uniform_power():
     op = OperatingPoint(power_w=50e3, height_m=2.0, n_nodes=5)
     q = initial_state(op)["linear_power_w_m"]
@@ -101,9 +133,10 @@ def test_dataset_roundtrip(petit_jeu):
     assert ds.theta.shape == (3, len(THETA_NAMES))
     assert ds.converged_flag.all()
 
-    # matrice convergée : 8 champs (2 scalaires + 6 champs × 20 mailles)
+    # matrice convergée : 9 champs (2 scalaires + 7 champs × 20 mailles,
+    # dont ring_temperatures à n_rings = 1)
     M, names = ds.converged_matrix()
-    assert M.shape == (3, 2 + 6 * 20)
+    assert M.shape == (3, 2 + 7 * 20)
     assert len(names) == M.shape[1]
 
     # trajectoires : même nombre d'appels que d'itérations par cas

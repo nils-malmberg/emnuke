@@ -52,7 +52,11 @@ def fv():
 def test_contrat(fv):
     assert fv.name == "thermal_rod_fv"
     assert fv.inputs == ("linear_power_w_m", "t_clad_outer_k")
-    assert fv.outputs == ("t_fuel_avg_k", "t_fuel_center_k")
+    assert fv.outputs == (
+        "t_fuel_avg_k",
+        "t_fuel_center_k",
+        "ring_temperatures",
+    )
 
 
 def test_garde_fous_maillage():
@@ -147,6 +151,33 @@ def test_ring_temperatures_garde_fous(fv):
         fv.ring_temperatures(inp, fv.params.n_fuel_cells + 1)
 
 
+def test_run_fournit_ring_temperatures():
+    """`run` agrège les anneaux depuis le profil résolu (sans re-solve) :
+    n_rings = 1 (défaut) → ring[:, 0] == t_fuel_avg_k ; n_rings = 4 →
+    identique à la méthode `ring_temperatures` du solveur par défaut."""
+    inp = {
+        "linear_power_w_m": np.full(3, Q_REF),
+        "t_clad_outer_k": np.full(3, T_CO_REF),
+    }
+    out = ThermalFVSolver().run(inp)
+    r1 = out["ring_temperatures"]
+    assert r1.shape == (3, 1)
+    assert np.allclose(r1[:, 0], out["t_fuel_avg_k"], rtol=1e-12)
+
+    r4 = ThermalFVSolver(FVRodParams(n_rings=4)).run(inp)["ring_temperatures"]
+    assert r4.shape == (3, 4)
+    assert np.allclose(r4, ThermalFVSolver().ring_temperatures(inp, 4), rtol=1e-12)
+    # plus chaud vers l'axe
+    assert np.all(np.diff(r4, axis=1) < 0)
+
+
+def test_garde_fous_n_rings():
+    with pytest.raises(ValueError):
+        ThermalFVSolver(FVRodParams(n_rings=0))
+    with pytest.raises(ValueError):
+        ThermalFVSolver(FVRodParams(n_rings=25))  # > n_fuel_cells = 24
+
+
 # ------------------------------------------------------------------- intégration
 def test_build_solvers_thermal_fv():
     solvers = build_solvers(OperatingPoint(), neutronique="toy", thermal="fv")
@@ -195,8 +226,8 @@ def test_calibrated_physics_fink():
     theta = OperatingPoint().to_vector()[None, :]
     h_c, h_f = const.predict(theta)[0], fink.predict(theta)[0]
     # ordre alphabétique : enthalpie, keff (scalaires) puis puissance, rho,
-    # paroi, eau (4 × n), puis t_fuel_avg, t_fuel_center
-    i_avg = 2 + 4 * const.n_nodes
+    # ring_temperatures, paroi, eau (5 × n), puis t_fuel_avg, t_fuel_center
+    i_avg = 2 + 5 * const.n_nodes
     assert h_f[i_avg : i_avg + 20].mean() < h_c[i_avg : i_avg + 20].mean()
     assert h_f[1] > h_c[1]  # keff
     with pytest.raises(ValueError):

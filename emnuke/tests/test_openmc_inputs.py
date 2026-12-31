@@ -23,9 +23,13 @@ from emnuke.solvers.openmc_solver import normalize_power, uo2_nuclides
 N = 20
 
 
-def make_inputs(n=N):
+def make_inputs(n=N, n_rings=1):
+    # températures moyennes par anneau, forme (n_mailles, n_rings)
+    rings = np.linspace(850.0, 1100.0, n)[:, None]
+    if n_rings > 1:
+        rings = np.linspace(850.0, 1100.0, n * n_rings).reshape(n, n_rings)
     return {
-        "t_fuel_avg_k": np.linspace(850.0, 1100.0, n),
+        "ring_temperatures": rings,
         "t_clad_outer_k": np.linspace(570.0, 610.0, n),
         "t_coolant_k": np.linspace(565.0, 600.0, n),
         "rho_coolant_kg_m3": np.linspace(740.0, 680.0, n),
@@ -54,8 +58,11 @@ def test_geometry_structure(tmp_path):
 
     cells = geo.findall("cell")
     surfaces = geo.findall("surface")
-    assert len(cells) == 4 * N
-    assert len(surfaces) == 3 + 4 + (N + 1)
+    assert len(cells) == 4 * N  # n_rings = 1 : combustible + gap + gaine + eau
+    assert len(surfaces) == 3 + 4 + (N + 1)  # pas de surface d'anneau
+
+    ids = [int(c.get("id")) for c in cells]
+    assert len(set(ids)) == len(ids)  # pas de collision d'identifiants
 
     z = [s for s in surfaces if s.get("type") == "z-plane"]
     bounds = [s.get("boundary") for s in z]
@@ -66,7 +73,52 @@ def test_geometry_structure(tmp_path):
 
     fuel = [c for c in cells if c.get("name", "").startswith("fuel_")]
     temps = [float(c.get("temperature")) for c in fuel]
-    assert np.allclose(temps, inputs["t_fuel_avg_k"], rtol=1e-5)
+    assert np.allclose(temps, inputs["ring_temperatures"].ravel(), rtol=1e-5)
+
+
+def test_geometry_multi_ring(tmp_path):
+    n_rings = 3
+    solver = OpenMCSolver(make_config(tmp_path, n_rings=n_rings))
+    inputs = make_inputs(n_rings=n_rings)
+    solver.write_inputs(inputs, tmp_path / "run")
+    d = tmp_path / "run"
+    geo = ET.parse(d / "geometry.xml").getroot()
+
+    cells = geo.findall("cell")
+    surfaces = geo.findall("surface")
+    assert len(cells) == (n_rings + 3) * N
+    # 3 cylindres + 4 plans latéraux + (N+1) plans z + (n_rings-1) anneaux
+    assert len(surfaces) == 3 + 4 + (N + 1) + (n_rings - 1)
+
+    ids = [int(c.get("id")) for c in cells]
+    assert len(set(ids)) == len(ids)
+
+    # ordre des cellules dans le XML : maille majeure, anneau mineure
+    fuel = [c for c in cells if c.get("name", "").startswith("fuel_")]
+    temps = np.array(
+        [
+            [float(c.get("temperature")) for c in fuel[j::n_rings]]
+            for j in range(n_rings)
+        ]
+    )  # (n_rings, N) : anneau j = cellules fuel_j::n_rings
+    assert np.allclose(temps, inputs["ring_temperatures"].T, rtol=1e-5)
+
+    # surfaces de cylindre : r_fuel, r_clad_in, r_clad_out + rayons d'anneaux
+    cyl = [
+        float(s.get("coeffs").split()[2])
+        for s in surfaces
+        if s.get("type") == "z-cylinder"
+    ]
+    expected = sorted(
+        [0.41, 0.418, 0.475]  # r_fuel, r_clad_in, r_clad_out par défaut
+        + [0.41 * (j + 1) / n_rings for j in range(n_rings - 1)]
+    )
+    assert np.allclose(sorted(cyl), expected)
+
+    # bins du tally : cellules de combustible, ordre maille-majeure/anneau-mineure
+    tall = ET.parse(d / "tallies.xml").getroot()
+    bins = [int(b) for b in tall.find(".//bins").text.split()]
+    assert bins == [int(c.get("id")) for c in fuel]
 
 
 def test_materials_water_density_per_node(tmp_path):
@@ -111,6 +163,20 @@ def test_inputs_are_read_by_openmc_api(tmp_path):
     assert all(c.temperature is not None for c in fuel_cells)
 
 
+def _assert_full_coverage(cfg, cells, n_samples=400):
+    """Chaque point de la maille élémentaire appartient à exactement une cellule."""
+    rng = np.random.default_rng(0)
+    h = cfg.pitch_cm / 2.0
+    for _ in range(n_samples):
+        pt = (
+            rng.uniform(-h * 0.999, h * 0.999),
+            rng.uniform(-h * 0.999, h * 0.999),
+            rng.uniform(0.001, cfg.height_cm * 0.999),
+        )
+        inside = [c for c in cells if pt in c.region]
+        assert len(inside) == 1, f"{len(inside)} mailles contiennent le point {pt}"
+
+
 def test_geometry_has_no_overlap_or_gap(tmp_path):
     openmc = pytest.importorskip("openmc")
     cfg = make_config(tmp_path)
@@ -119,18 +185,24 @@ def test_geometry_has_no_overlap_or_gap(tmp_path):
     d = tmp_path / "run"
     materials = openmc.Materials.from_xml(d / "materials.xml")
     geometry = openmc.Geometry.from_xml(d / "geometry.xml", materials)
-    cells = list(geometry.get_all_cells().values())
+    _assert_full_coverage(cfg, list(geometry.get_all_cells().values()))
 
-    rng = np.random.default_rng(0)
-    h = cfg.pitch_cm / 2.0
-    for _ in range(400):
-        pt = (
-            rng.uniform(-h * 0.999, h * 0.999),
-            rng.uniform(-h * 0.999, h * 0.999),
-            rng.uniform(0.001, cfg.height_cm * 0.999),
-        )
-        inside = [c for c in cells if pt in c.region]
-        assert len(inside) == 1, f"{len(inside)} mailles contiennent le point {pt}"
+
+def test_geometry_multi_ring_read_by_openmc_api(tmp_path):
+    openmc = pytest.importorskip("openmc")
+    n_rings = 3
+    cfg = make_config(tmp_path, n_rings=n_rings)
+    solver = OpenMCSolver(cfg)
+    solver.write_inputs(make_inputs(n_rings=n_rings), tmp_path / "run")
+    d = tmp_path / "run"
+    materials = openmc.Materials.from_xml(d / "materials.xml")
+    geometry = openmc.Geometry.from_xml(d / "geometry.xml", materials)
+    cells = geometry.get_all_cells()
+    assert len(cells) == (n_rings + 3) * N
+    fuel = [c for c in cells.values() if c.name.startswith("fuel_")]
+    assert len(fuel) == n_rings * N
+    assert all(c.temperature is not None for c in fuel)
+    _assert_full_coverage(cfg, list(cells.values()))
 
 
 def test_normalize_power():
@@ -156,6 +228,9 @@ class FakeOpenMC(OpenMCSolver):
     def _read_statepoint(self, run_dir):
         z = (np.arange(self.config.n_nodes) + 0.5) / self.config.n_nodes
         kappa = np.cos(np.pi * (z - 0.5)) * 1e6
+        if self.config.n_rings > 1:
+            # tally aplati dans l'ordre des bins : maille majeure, anneau mineure
+            kappa = np.repeat(kappa[:, None], self.config.n_rings, axis=1).ravel()
         return kappa, 0.01 * kappa, 1.2, 0.001
 
 
@@ -166,6 +241,35 @@ def test_fake_run_returns_expected_fields(tmp_path):
     dz = solver.config.height_cm / 100 / N
     assert np.isclose(out["linear_power_w_m"].sum() * dz, solver.config.power_per_rod_w)
     assert (tmp_path / "call_00001" / "geometry.xml").is_file()
+
+
+def test_fake_run_multi_ring(tmp_path):
+    n_rings = 3
+    solver = FakeOpenMC(make_config(tmp_path, n_rings=n_rings))
+    out = solver.run(make_inputs(n_rings=n_rings))
+    assert set(out) == set(OpenMCSolver.outputs)
+    dz = solver.config.height_cm / 100 / N
+    q = out["linear_power_w_m"]
+    assert q.shape == (N,)  # puissance linéique : anneaux sommés
+    assert np.isclose(q.sum() * dz, solver.config.power_per_rod_w)
+    assert out["linear_power_std_w_m"].shape == (N,)
+
+
+def test_tally_size_mismatch_raises(tmp_path):
+    class BadFake(FakeOpenMC):
+        def _read_statepoint(self, run_dir):
+            kappa, std, keff, keff_std = super()._read_statepoint(run_dir)
+            return kappa[:-1], std[:-1], keff, keff_std
+
+    solver = BadFake(make_config(tmp_path, n_rings=2))
+    with pytest.raises(ValueError, match="tally kappa-fission"):
+        solver.run(make_inputs(n_rings=2))
+
+
+def test_ring_shape_guard(tmp_path):
+    solver = OpenMCSolver(make_config(tmp_path, n_rings=2))
+    with pytest.raises(ValueError, match="ring_temperatures"):
+        solver.write_inputs(make_inputs(), tmp_path / "run")  # forme (N, 1) ≠ (N, 2)
 
 
 def test_coupled_loop_with_openmc_input_path(tmp_path):

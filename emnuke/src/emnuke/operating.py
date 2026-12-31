@@ -3,7 +3,8 @@
 θ ne contient que des **conditions d'exploitation** (puissance, débit,
 température d'entrée, enrichissement) ; la géométrie et le maillage sont figés
 pour l'étude. `build_solvers` assemble la chaîne couplée pour un θ donné, avec
-la neutronique jouet (rapide, pour le pipeline complet) ou OpenMC (référence).
+la neutronique jouet (rapide, pour le pipeline complet), OpenMC (référence
+stochastique) ou DRAGON (transport déterministe 2D en sous-processus).
 """
 from __future__ import annotations
 
@@ -15,6 +16,8 @@ import numpy as np
 from .solvers import (
     ChannelParams,
     ChannelSolver,
+    DragonConfig,
+    DragonSolver,
     FVRodParams,
     OpenMCConfig,
     OpenMCSolver,
@@ -85,19 +88,43 @@ def build_solvers(
     neutronique: str = "toy",
     work_dir: Path | str | None = None,
     openmc_kwargs: dict | None = None,
+    dragon_kwargs: dict | None = None,
     thermal: str = "analytique",
+    n_rings: int = 1,
 ) -> list:
     """Chaîne couplée [canal, thermique, neutronique] pour un θ donné.
 
-    `neutronique` : "toy" (jouet instantané) ou "openmc" (référence coûteuse ;
-    `work_dir` obligatoire, un sous-dossier par appel sera créé).
+    `neutronique` : "toy" (jouet instantané), "openmc" (référence coûteuse ;
+    `work_dir` obligatoire, un sous-dossier par appel sera créé) ou "dragon"
+    (transport déterministe 2D via le binaire DRAGON en sous-processus ;
+    `work_dir` obligatoire pour la même raison).
     `openmc_kwargs` : surcharges de `OpenMCConfig` (particles, batches,
     inactive, threads…) pour la neutronique OpenMC uniquement.
+    `dragon_kwargs` : surcharges de `DragonConfig` (executable, threads,
+    timeout_s…) pour la neutronique DRAGON uniquement.
     `thermal` : "analytique" (conduction radiale à conductivités constantes,
     `ThermalRodSolver`) ou "fv" (volumes finis avec k(T) UO₂ de Fink,
     `ThermalFVSolver`) ; mêmes entrées/sorties, la boucle de Picard est
     inchangée.
+    `n_rings` : nombre d'anneaux radiaux de combustible (couplage 2D) ; le
+    solveur thermique "fv" calcule la température moyenne de chaque anneau et
+    la neutronique OpenMC/DRAGON place un matériau à cette température par
+    anneau. Le modèle "analytique" ne fournit que la moyenne : n_rings > 1 y
+    est donc interdit.
+
+    Note de couplage DRAGON : le solveur ne produit que ``keff`` — rien ne met
+    ``linear_power_w_m`` à jour, donc le résidu de Picard est nul dès
+    l'itération 1 (convergence triviale). C'est la sémantique attendue d'un
+    évaluateur déterministe 2D sans dimension axiale : keff est évalué sur le
+    champ de températures induit par la puissance prescrite par θ.
     """
+    if n_rings < 1:
+        raise ValueError(f"n_rings doit valoir au moins 1, reçu {n_rings}")
+    if n_rings > 1 and thermal != "fv":
+        raise ValueError(
+            f"n_rings = {n_rings} > 1 exige le modèle thermique 'fv' "
+            "(le modèle analytique ne fournit que la température moyenne)"
+        )
     cp = ChannelParams(
         pressure_mpa=theta.pressure_mpa,
         t_inlet_k=theta.t_inlet_k,
@@ -112,7 +139,7 @@ def build_solvers(
     if thermal == "analytique":
         thermal_solver = ThermalRodSolver(rp)
     elif thermal == "fv":
-        thermal_solver = ThermalFVSolver(FVRodParams())
+        thermal_solver = ThermalFVSolver(FVRodParams(n_rings=n_rings))
     else:
         raise ValueError(
             f"modèle thermique inconnu : {thermal!r} "
@@ -136,12 +163,27 @@ def build_solvers(
             r_fuel_cm=rp.r_fuel_m * 100,
             r_clad_in_cm=rp.r_clad_in_m * 100,
             r_clad_out_cm=rp.r_clad_out_m * 100,
+            n_rings=n_rings,
             power_per_rod_w=theta.power_w,
             enrichment_wpercent=theta.enrichment_pct,
             work_dir=Path(work_dir),
             **(openmc_kwargs or {}),
         )
         neutro = OpenMCSolver(cfg)
+    elif neutronique == "dragon":
+        if work_dir is None:
+            raise ValueError("work_dir est obligatoire avec la neutronique DRAGON")
+        cfg = DragonConfig(
+            pitch_cm=theta.pitch_m * 100,
+            r_fuel_cm=rp.r_fuel_m * 100,
+            r_clad_in_cm=rp.r_clad_in_m * 100,
+            r_clad_out_cm=rp.r_clad_out_m * 100,
+            n_rings=n_rings,
+            enrichment_wpercent=theta.enrichment_pct,
+            work_dir=Path(work_dir),
+            **(dragon_kwargs or {}),
+        )
+        neutro = DragonSolver(cfg)
     else:
         raise ValueError(f"neutronique inconnue : {neutronique!r}")
 

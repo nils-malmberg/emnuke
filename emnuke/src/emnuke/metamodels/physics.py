@@ -38,6 +38,9 @@ class CalibratedPhysics(Metamodel):
         pitch_m: float = 0.0126,
         rod_diameter_m: float = 0.0095,
         n_nodes: int = 20,
+        # anneaux de combustible du champ ring_temperatures (1 = mono-anneau :
+        # chaque anneau reproduit la moyenne surfacique, contrat des solveurs)
+        n_rings: int = 1,
         # géométrie crayon (identiques à RodParams)
         r_fuel_m: float = 4.1e-3,
         r_clad_in_m: float = 4.18e-3,
@@ -63,6 +66,7 @@ class CalibratedPhysics(Metamodel):
         self.pitch_m = pitch_m
         self.rod_diameter_m = rod_diameter_m
         self.n_nodes = n_nodes
+        self.n_rings = n_rings
         self.r_fuel_m = r_fuel_m
         self.r_clad_in_m = r_clad_in_m
         self.r_clad_out_m = r_clad_out_m
@@ -133,8 +137,10 @@ class CalibratedPhysics(Metamodel):
 
     def _one(self, theta: np.ndarray) -> np.ndarray:
         """Un θ → vecteur de sorties, dans l'ordre alphabétique des champs
-        convergés (enthalpy, keff, linear_power, rho, t_clad_outer, t_coolant,
-        t_fuel_avg, t_fuel_center) — même ordre que `Dataset.converged_matrix`.
+        convergés (enthalpy, keff, linear_power, rho, ring_temperatures,
+        t_clad_outer, t_coolant, t_fuel_avg, t_fuel_center) — même ordre que
+        `Dataset.converged_matrix`. `ring_temperatures` : (n, n_rings), chaque
+        anneau valant la moyenne surfacique (solveurs mono-anneau par défaut).
         """
         power, mdot, t_in, enrichment = theta[:4]
         n = self.n_nodes
@@ -204,6 +210,7 @@ class CalibratedPhysics(Metamodel):
                 [float(keff)],
                 q,
                 rho,
+                np.repeat(t_avg[:, None], self.n_rings, axis=1).ravel(),  # ring_temperatures
                 t_wall,
                 t_cool,
                 t_avg,

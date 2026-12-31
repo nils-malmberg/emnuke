@@ -5,12 +5,21 @@ composition (validées contre le banc Rowland et le run de cohérence emnuke),
 l'extraction du keff depuis le listing, et les garde-fous. Une exécution
 DRAGON simulée (`FakeDragon`) teste la boucle `run` sans lancer le binaire.
 """
+import re
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from emnuke.solvers import DragonConfig, DragonSolver
+from emnuke.coupling import CoupledLoop
+from emnuke.solvers import (
+    ChannelParams,
+    ChannelSolver,
+    DragonConfig,
+    DragonSolver,
+    RodParams,
+    ThermalRodSolver,
+)
 from emnuke.solvers.dragon_solver import (
     _dragon_real,
     parse_keff,
@@ -18,6 +27,8 @@ from emnuke.solvers.dragon_solver import (
     water_atom_densities,
     zirconium_atom_densities,
 )
+
+N = 20  # nombre de mailles axiales des solveurs canal/thermique
 
 # valeurs du run de cohérence emnuke (keff = 1,325976), en 1e24 atomes/cm3
 SANITY_FUEL = {"U235": 7.0466e-4, "U238": 2.2496e-2, "O16": 4.6402e-2}
@@ -37,10 +48,14 @@ LISTING_FACTICE = (
 )
 
 
-def make_inputs():
-    """Entrées scalaires du run de cohérence : 600 K partout, eau 715 kg/m3."""
+def make_inputs(n_rings=1):
+    """Entrées du run de cohérence : 600 K partout, eau 715 kg/m3.
+
+    `ring_temperatures` est fournie sous la forme `(n_mailles, n_rings)`
+    (celle du solveur thermique) ; DRAGON en fait la moyenne axiale par anneau.
+    """
     return {
-        "t_fuel_avg_k": np.array([600.0]),
+        "ring_temperatures": np.full((20, n_rings), 600.0),
         "t_clad_outer_k": np.array([600.0]),
         "t_coolant_k": np.array([600.0]),
         "rho_coolant_kg_m3": np.array([715.0]),
@@ -147,13 +162,71 @@ def test_water_density_follows_input(tmp_path):
     assert f"H1      = H1     {_dragon_real(water['H1'])}" in text
 
 
+# ------------------------------------------------------------- multi-anneaux
+def test_multi_ring_geometry(tmp_path):
+    solver = DragonSolver(make_config(tmp_path, n_rings=3))
+    solver.write_inputs(make_inputs(n_rings=3), tmp_path / "run")
+    text = (tmp_path / "run" / "pin.x2m").read_text(encoding="utf-8")
+    # 3 anneaux + gap + gaine + eau : 6 régions, 6 mélanges
+    assert "CARCEL 5" in text
+    assert "RADIUS 0.0 0.136667 0.273333 0.41 0.418 0.475" in text
+    assert "MIX 1 2 3 4 5 6" in text
+    assert "NMIX 6" in text
+    assert "MESHX 0.0 1.26 MESHY 0.0 1.26" in text
+    # gap / gaine / eau : mélanges 4, 5, 6 avec leurs températures
+    assert "MIX 4 600.0" in text
+    assert "MIX 5 600.0" in text
+    assert "MIX 6 600.0" in text
+
+
+def test_ring_ordering_follows_columns(tmp_path):
+    # moyenne axiale par colonne : anneau 1 (intérieur) = première colonne
+    solver = DragonSolver(make_config(tmp_path, n_rings=3))
+    inputs = make_inputs(n_rings=3)
+    inputs["ring_temperatures"] = np.tile(
+        np.array([[800.0, 900.0, 1000.0]]), (20, 1)
+    )
+    solver.write_inputs(inputs, tmp_path / "run")
+    text = (tmp_path / "run" / "pin.x2m").read_text(encoding="utf-8")
+    assert "MIX 1 800.0" in text
+    assert "MIX 2 900.0" in text
+    assert "MIX 3 1000.0" in text
+
+
+def test_vector_ring_input_accepted(tmp_path):
+    # forme directe (n_rings,) sans dimension maille
+    solver = DragonSolver(make_config(tmp_path, n_rings=2))
+    inputs = make_inputs(n_rings=2)
+    inputs["ring_temperatures"] = np.array([700.0, 900.0])
+    solver.write_inputs(inputs, tmp_path / "run")
+    text = (tmp_path / "run" / "pin.x2m").read_text(encoding="utf-8")
+    assert "MIX 1 700.0" in text
+    assert "MIX 2 900.0" in text
+
+
 # ------------------------------------------------------------- garde-fous
 def test_scalar_inputs_required(tmp_path):
     solver = DragonSolver(make_config(tmp_path))
     inputs = make_inputs()
-    inputs["t_fuel_avg_k"] = np.array([600.0, 700.0])  # solveur mono-maille
+    inputs["t_clad_outer_k"] = np.array([[600.0, 700.0]])  # forme 2D refusée
     with pytest.raises(ValueError, match="scalaire"):
         solver.write_inputs(inputs, tmp_path / "run")
+
+
+def test_axial_fields_averaged(tmp_path):
+    # champs axiaux (n_mailles,) des solveurs thermiques : moyenne axiale
+    solver = DragonSolver(make_config(tmp_path, n_rings=1))
+    inputs = make_inputs(n_rings=1)
+    inputs["t_clad_outer_k"] = np.array([600.0, 640.0])  # -> 620 K
+    inputs["t_coolant_k"] = np.array([600.0, 620.0])  # -> 610 K
+    inputs["rho_coolant_kg_m3"] = np.array([715.0, 705.0])  # -> 710 kg/m3
+    solver.write_inputs(inputs, tmp_path / "run")
+    text = (tmp_path / "run" / "pin.x2m").read_text(encoding="utf-8")
+    # n_rings = 1 : MIX 3 = gaine, MIX 4 = eau
+    assert "MIX 3 620.0" in text
+    assert "MIX 4 610.0" in text
+    water = water_atom_densities(0.710)
+    assert f"H1      = H1     {_dragon_real(water['H1'])}" in text
 
 
 def test_inconsistent_radii_raise(tmp_path):
@@ -184,6 +257,28 @@ def test_nonpositive_temperature_raises(tmp_path):
         solver.write_inputs(inputs, tmp_path / "run")
 
 
+def test_n_rings_below_one_raises(tmp_path):
+    solver = DragonSolver(make_config(tmp_path, n_rings=0))
+    with pytest.raises(ValueError, match="n_rings"):
+        solver.write_inputs(make_inputs(), tmp_path / "run")
+
+
+def test_ring_shape_mismatch_raises(tmp_path):
+    solver = DragonSolver(make_config(tmp_path, n_rings=3))
+    inputs = make_inputs(n_rings=3)
+    inputs["ring_temperatures"] = np.full((20, 2), 600.0)  # 2 colonnes, pas 3
+    with pytest.raises(ValueError, match="ring_temperatures"):
+        solver.write_inputs(inputs, tmp_path / "run")
+
+
+def test_nonpositive_ring_temperature_raises(tmp_path):
+    solver = DragonSolver(make_config(tmp_path, n_rings=2))
+    inputs = make_inputs(n_rings=2)
+    inputs["ring_temperatures"] = np.array([[600.0, -1.0]])
+    with pytest.raises(ValueError, match="ring_temperatures"):
+        solver.write_inputs(inputs, tmp_path / "run")
+
+
 # ------------------------------------------------------------- run simulé
 class FakeDragon(DragonSolver):
     """Même génération d'entrées, mais sans lancer Dragon : listing factice."""
@@ -205,3 +300,32 @@ def test_fake_run_increments_call_dirs(tmp_path):
     solver.run(make_inputs())
     solver.run(make_inputs())
     assert (tmp_path / "call_00002" / "pin.x2m").is_file()
+
+
+def test_fake_run_multi_ring(tmp_path):
+    solver = FakeDragon(make_config(tmp_path, n_rings=3))
+    out = solver.run(make_inputs(n_rings=3))
+    assert float(out["keff"]) == pytest.approx(1.325976)
+    text = (tmp_path / "call_00001" / "pin.x2m").read_text(encoding="utf-8")
+    assert "CARCEL 5" in text and "NMIX 6" in text
+
+
+def test_coupled_loop_with_dragon_inputs(tmp_path):
+    """Compatibilité boucle de Picard : les champs axiaux des solveurs
+    thermique/canal (n_mailles,) sont moyennés par DRAGON ; comme il ne
+    produit que keff, la puissance prescrite n'est jamais mise à jour et la
+    boucle converge dès la première itération (résidu nul)."""
+    cp = ChannelParams(n_nodes=N)
+    cfg = DragonConfig(work_dir=tmp_path)
+    loop = CoupledLoop(
+        [ChannelSolver(cp), ThermalRodSolver(RodParams()), FakeDragon(cfg)],
+        relaxation=0.7,
+    )
+    res = loop.run({"linear_power_w_m": np.full(N, 65e3 / cp.height_m)})
+    assert res.converged
+    assert float(res.state["keff"]) == pytest.approx(1.325976)
+    # le script rendu porte la température moyenne axiale de l'eau (> entrée)
+    text = (tmp_path / "call_00001" / "pin.x2m").read_text(encoding="utf-8")
+    assert "MIX 1 2 3 4" in text
+    t_eau = float(re.search(r"MIX 4 ([\d.]+)", text).group(1))
+    assert t_eau > cp.t_inlet_k
