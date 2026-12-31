@@ -126,7 +126,8 @@ r_combustible 0,41 ; gaine 0,418–0,475 ; gap vide), mêmes formules de
 composition (réutilisées depuis `dragon_solver`), eau avec S(α,β)
 (`c_H_in_H2O`). OpenMC 0.16.0, bibliothèque ENDF/B-VIII.0 (HDF5), 100 batches
 × 100 000 particules (30 inactives), σ ≈ 30–40 pcm par point ; DRAGON :
-JEFF-3.1.1 / SHEM-295.
+JEFF-3.1.1 / SHEM-295. Script : `benchmark/compare_dragon_openmc.py`
+(résultats : `benchmark/results_dragon_openmc.json`).
 
 | Cas | keff DRAGON | keff OpenMC ± σ | Δ = DRAGON − OpenMC |
 |---|---|---|---|
