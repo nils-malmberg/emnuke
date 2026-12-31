@@ -118,3 +118,48 @@ Contrat d'exécution par sous-processus :
 Les trois tendances sont physiquement correctes : l'enrichissement augmente k,
 l'effet Doppler du $^{238}$U le diminue, la densification du modérateur
 (maille sous-modérée) le diminue aussi.
+
+## Comparaison avec OpenMC
+
+Même géométrie radiale que le solveur OpenMC d'emnuke (pitch 1,26 cm ;
+r_combustible 0,41 ; gaine 0,418–0,475 ; gap vide), mêmes formules de
+composition (réutilisées depuis `dragon_solver`), eau avec S(α,β)
+(`c_H_in_H2O`). OpenMC 0.16.0, bibliothèque ENDF/B-VIII.0 (HDF5), 100 batches
+× 100 000 particules (30 inactives), σ ≈ 30–40 pcm par point ; DRAGON :
+JEFF-3.1.1 / SHEM-295.
+
+| Cas | keff DRAGON | keff OpenMC ± σ | Δ = DRAGON − OpenMC |
+|---|---|---|---|
+| 3 %w, 600 K, eau 715 kg/m³ (référence) | 1,325985 | 1,323782 ± 0,000314 | +220 pcm |
+| 5 %w, 600 K, eau 715 kg/m³ | 1,415158 | 1,410613 ± 0,000361 | +455 pcm |
+| 3 %w, Doppler 900 K, eau 715 kg/m³ | 1,314239 | 1,312784 ± 0,000275 | +146 pcm |
+| 3 %w, 600 K, eau 690 kg/m³ | 1,319519 | 1,317507 ± 0,000396 | +201 pcm |
+
+L'écart est systématique (+150 à +450 pcm) et s'explique par la différence de
+bibliothèque (JEFF-3.1.1/SHEM-295 contre ENDF/B-VIII.0) et de traitement des
+résonances — il ne dit rien de la justesse relative du solveur. L'analyse en
+**sensibilités différentielles** (chaque écart par rapport à sa propre
+référence) est la vraie mesure de validation :
+
+| Sensibilité | DRAGON | OpenMC | Écart relatif |
+|---|---|---|---|
+| Enrichissement 3 → 5 %w | +8 917 pcm | +8 683 pcm | 234 pcm (2,7 %) |
+| Doppler 600 → 900 K | −1 175 pcm | −1 100 pcm | 75 pcm (6 %) |
+| Eau 715 → 690 kg/m³ | −647 pcm | −628 pcm | 19 pcm (3 %) |
+
+Les trois tendances sont reproduites à quelques pourcents près, sans aucun
+bruit statistique et à ~10 s par point contre ~260 s pour OpenMC. Le solveur
+déterministe est donc validé comme substitut « physique » pour les balayages
+paramétriques ; l'écart absolu aux bibliothèques doit être recalibré si une
+valeur absolute est requise.
+
+## Limites et perspectives
+
+- une température par région (pas de profil radial de température dans le
+  combustible) ;
+- densités imposées par l'utilisateur : pas de combustion (pas d'évolution des
+  isotopes) ni de retour thermohydraulique ;
+- mono-maille 2D (X-Y) : pas de couplage axial ni de maille multiple ;
+- perspectives : profil radial EF k(T), couplage 2D neutronique ↔ thermique
+  radiale ↔ canal axial, remplacement d'OpenMC par DRAGON dans la chaîne « C »
+  du benchmark (suppression du plancher statistique).

@@ -52,8 +52,13 @@ python benchmark/run_benchmark.py --dataset runs/doe_toy.h5 \
 - **Extrapolation ±50 % hors boîte** : M:mlp dégrade gracieusement
   (5.5e-02 vs 8.2e-02 pour C:ridge sur OpenMC) ; les GP retombent vers leur
   moyenne a priori.
+- **Transport déterministe** : solveur DRAGON 5.1 (pincell UO₂ 2D,
+  sous-processus CLE-2000) validé contre OpenMC — sensibilités différentielles
+  reproduites à quelques % (enrichissement, Doppler, densité modérateur), ~10 s
+  par appel sans bruit statistique.
 
-Détail complet : [benchmark](docs/benchmark.md).
+Détail complet : [benchmark](docs/benchmark.md),
+[DRAGON](docs/dragon.md).
 
 Documentation : `mkdocs serve` (voir `docs/`). Détails :
 [données](docs/donnees.md), [benchmark](docs/benchmark.md).
