@@ -91,12 +91,25 @@ def train_chain(ds, kind: str = "mlp", **kwargs) -> dict[str, Metamodel]:
     return {s: train_monophysics(ds, s, kind=kind, **kwargs) for s in ds.solver_names}
 
 
+#: noms possibles du solveur thermique dans la boucle (analytique ou volumes
+#: finis k(T)) ; un seul des deux est présent dans le jeu de données
+THERMAL_NAMES: tuple[str, ...] = ("thermal_rod_1d", "thermal_rod_fv")
+
+
 def build_chain(models: dict[str, Solver]) -> list[Solver]:
-    """Ordonne les métamodèles comme la boucle : canal → thermique → neutronique."""
-    order = ["channel_1d", "thermal_rod_1d"]
-    missing = [s for s in order if s not in models]
-    if missing:
-        raise ValueError(f"métamodèles manquants : {missing}")
+    """Ordonne les métamodèles comme la boucle : canal → thermique → neutronique.
+
+    Le solveur thermique est indifférencié : `thermal_rod_1d` (analytique) ou
+    `thermal_rod_fv` (volumes finis k(T)) convient, pour peu qu'un seul des
+    deux soit présent.
+    """
+    thermal = next((s for s in THERMAL_NAMES if s in models), None)
+    if thermal is None or "channel_1d" not in models:
+        raise ValueError(
+            "métamodèles manquants : channel_1d et un solveur thermique "
+            f"({' ou '.join(THERMAL_NAMES)}) sont requis"
+        )
+    order = ["channel_1d", thermal]
     neutro = [s for s in models if s not in order]
     if len(neutro) != 1:
         raise ValueError(f"un seul solveur neutronique attendu, trouvé : {neutro}")

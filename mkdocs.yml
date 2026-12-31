@@ -54,6 +54,7 @@ nav:
   - Accueil: index.md
   - Méthode:
       - Couplage multiphysique: methode.md
+      - Thermique radiale k(T): thermique_fv.md
       - Métamodèles: metamodeles.md
   - Données: donnees.md
   - Transport DRAGON: dragon.md

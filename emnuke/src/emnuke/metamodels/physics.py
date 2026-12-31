@@ -10,6 +10,12 @@ métamodèle multiphysique ».
 
 Il reproduit le jouet (neutronique toy) : même forme axiale en cosinus, même
 loi keff linéaire. Les constantes de contre-réaction sont celles du jouet.
+
+La conductivité du combustible est soit constante (`fuel_k_model="const"`,
+k = 3,0 W·m⁻¹·K⁻¹, chaîne historique), soit la courbe k(T) de Fink 2002
+(`"fink"`, UO₂ 95 % TD — même corrélation que le solveur volumes finis
+`thermal_rod_fv`) ; dans ce dernier cas k est évaluée en la température
+moyenne du pas précédent (point fixe retardé dans la boucle externe).
 """
 from __future__ import annotations
 
@@ -19,6 +25,7 @@ import numpy as np
 
 from .base import Metamodel
 from ..operating import THETA_NAMES
+from ..solvers.uoh2 import conductivity_uo2
 
 
 class CalibratedPhysics(Metamodel):
@@ -38,6 +45,8 @@ class CalibratedPhysics(Metamodel):
         k_fuel_w_m_k: float = 3.0,
         k_clad_w_m_k: float = 17.0,
         h_gap_w_m2_k: float = 5000.0,
+        # conductivité combustible : "const" (k_fuel_w_m_k) ou "fink" (k(T))
+        fuel_k_model: str = "const",
         # constantes neutroniques du jouet
         rho_ref: float = 720.0,
         t_fuel_ref_k: float = 900.0,
@@ -60,6 +69,11 @@ class CalibratedPhysics(Metamodel):
         self.k_fuel_w_m_k = k_fuel_w_m_k
         self.k_clad_w_m_k = k_clad_w_m_k
         self.h_gap_w_m2_k = h_gap_w_m2_k
+        if fuel_k_model not in ("const", "fink"):
+            raise ValueError(
+                f"fuel_k_model inconnu : {fuel_k_model!r} (attendu 'const' ou 'fink')"
+            )
+        self.fuel_k_model = fuel_k_model
         self.rho_ref = rho_ref
         self.t_fuel_ref_k = t_fuel_ref_k
         self.alpha_rho = alpha_rho
@@ -136,6 +150,8 @@ class CalibratedPhysics(Metamodel):
         t_cool = np.full(n, t_in)
         rho = np.full(n, float(np.polyval(self._rho_poly, t_in)))
         q = np.full(n, power / self.height_m)
+        # estimateur initial pour k(T) Fink (point fixe retardé)
+        t_avg_prev = np.full(n, self.t_fuel_ref_k)
 
         for _ in range(self.n_iterations):
             # 1) forme axiale de la puissance : cosinus × densité du modérateur
@@ -160,12 +176,19 @@ class CalibratedPhysics(Metamodel):
             flux = q / (pi * self.rod_diameter_m)  # W/m² local (comme le solveur)
             t_wall = t_cool + flux / htc
 
-            # 4) conduction radiale (formules analytiques du solveur)
+            # 4) conduction radiale (formules analytiques du solveur) ;
+            #    k combustible constante ou k(T) Fink (95 % TD, plage 298–3120 K)
             dt_clad = q * log(self.r_clad_out_m / self.r_clad_in_m) / (2 * pi * self.k_clad_w_m_k)
             dt_gap = q / (2 * pi * self.r_fuel_m * self.h_gap_w_m2_k)
             t_surf = t_wall + dt_clad + dt_gap
-            t_center = t_surf + q / (4 * pi * self.k_fuel_w_m_k)
-            t_avg = t_surf + q / (8 * pi * self.k_fuel_w_m_k)
+            if self.fuel_k_model == "fink":
+                # k(T) évaluée par nœud (tableau), point fixe retardé
+                k_f = conductivity_uo2(np.clip(t_avg_prev, 298.15, 3120.0))
+            else:
+                k_f = self.k_fuel_w_m_k
+            t_center = t_surf + q / (4 * pi * k_f)
+            t_avg = t_surf + q / (8 * pi * k_f)
+            t_avg_prev = t_avg
 
             # 5) keff : mêmes coefficients que le jouet
             keff = (

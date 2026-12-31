@@ -45,11 +45,13 @@ def run_case(
     work_dir: Path | str | None = None,
     loop_kwargs: dict | None = None,
     openmc_kwargs: dict | None = None,
+    thermal: str = "analytique",
 ) -> dict:
     """Boucle couplée complète pour un θ, avec journalisation.
 
     `openmc_kwargs` : surcharges de `OpenMCConfig` (statistique Monte Carlo,
     threads…) pour neutronique="openmc".
+    `thermal` : "analytique" ou "fv" (voir `build_solvers`).
 
     Retourne un dictionnaire :
     - `theta` : vecteur (4,) ;
@@ -71,7 +73,7 @@ def run_case(
         kwargs.setdefault("max_iter", 30)
 
     raw = build_solvers(theta, neutronique=neutronique, work_dir=work_dir,
-                        openmc_kwargs=openmc_kwargs)
+                        openmc_kwargs=openmc_kwargs, thermal=thermal)
     logged = [LoggingSolver(s) for s in raw]
     loop = CoupledLoop(logged, **kwargs)
     res = loop.run(initial_state(theta))

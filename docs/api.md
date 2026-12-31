@@ -22,6 +22,14 @@ en mode éditable ; ces pages fonctionnent aussi sans installation grâce au
 
 ::: emnuke.solvers.thermal_1d
 
+### Conduction radiale à k(T) (volumes finis)
+
+::: emnuke.solvers.thermal_fv
+
+### Conductivité de l'UO₂
+
+::: emnuke.solvers.uoh2
+
 ### Neutronique jouet
 
 ::: emnuke.solvers.toy_neutronics

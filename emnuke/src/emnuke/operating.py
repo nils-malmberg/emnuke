@@ -15,9 +15,11 @@ import numpy as np
 from .solvers import (
     ChannelParams,
     ChannelSolver,
+    FVRodParams,
     OpenMCConfig,
     OpenMCSolver,
     RodParams,
+    ThermalFVSolver,
     ThermalRodSolver,
     ToyNeutronics,
 )
@@ -83,6 +85,7 @@ def build_solvers(
     neutronique: str = "toy",
     work_dir: Path | str | None = None,
     openmc_kwargs: dict | None = None,
+    thermal: str = "analytique",
 ) -> list:
     """Chaîne couplée [canal, thermique, neutronique] pour un θ donné.
 
@@ -90,6 +93,10 @@ def build_solvers(
     `work_dir` obligatoire, un sous-dossier par appel sera créé).
     `openmc_kwargs` : surcharges de `OpenMCConfig` (particles, batches,
     inactive, threads…) pour la neutronique OpenMC uniquement.
+    `thermal` : "analytique" (conduction radiale à conductivités constantes,
+    `ThermalRodSolver`) ou "fv" (volumes finis avec k(T) UO₂ de Fink,
+    `ThermalFVSolver`) ; mêmes entrées/sorties, la boucle de Picard est
+    inchangée.
     """
     cp = ChannelParams(
         pressure_mpa=theta.pressure_mpa,
@@ -102,7 +109,15 @@ def build_solvers(
     )
     rp = RodParams()
     channel = ChannelSolver(cp)
-    thermal = ThermalRodSolver(rp)
+    if thermal == "analytique":
+        thermal_solver = ThermalRodSolver(rp)
+    elif thermal == "fv":
+        thermal_solver = ThermalFVSolver(FVRodParams())
+    else:
+        raise ValueError(
+            f"modèle thermique inconnu : {thermal!r} "
+            "(attendu 'analytique' ou 'fv')"
+        )
 
     if neutronique == "toy":
         neutro = ToyNeutronics(
@@ -130,7 +145,7 @@ def build_solvers(
     else:
         raise ValueError(f"neutronique inconnue : {neutronique!r}")
 
-    return [channel, thermal, neutro]
+    return [channel, thermal_solver, neutro]
 
 
 def initial_state(theta: OperatingPoint) -> dict[str, np.ndarray]:

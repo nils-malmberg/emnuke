@@ -95,6 +95,11 @@ où $T_{\text{surf}} = T_{\text{gaine,ext}} + \Delta T_{\text{gaine}} +
 ($T_{\text{surf}} + q/(8\pi k)$), pas la moyenne volumique — c'est elle qui
 nourrit la contre-réaction Doppler du retour neutronique.
 
+Une variante **volumes finis** avec conductivité $k(T)$ de l'UO₂ (Fink 2002,
+95 % TD) et températures par anneaux est disponible
+(`build_solvers(theta, thermal="fv")`) : voir
+[Thermique radiale k(T)](thermique_fv.md).
+
 ## Neutronique
 
 ### Jouet (`ToyNeutronics`) — pour le pipeline complet
@@ -135,4 +140,7 @@ neutronique), mais les propriétés de l'eau sont **linéarisées une fois pour
 toutes** sur la boîte d'exploitation — $\rho(T)$, $c_p(T)$, $\mu(T)$,
 $h(T)$ approchées par polynômes ajustés sur IAPWS-97. Le modèle tient alors
 dans quelques itérations de point fixe, sans appel IAPWS ni apprentissage sur
-les simulations.
+les simulations. L'option `fuel_k_model="fink"` remplace la conductivité de
+l'UO₂ constante par la corrélation $k(T)$ de Fink (évaluée en la température
+moyenne du pas précédent) ; le défaut `"const"` reproduit les résultats
+commités (voir [Thermique radiale k(T)](thermique_fv.md)).
