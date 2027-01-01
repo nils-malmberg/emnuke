@@ -308,7 +308,107 @@ champ de températures du champ de puissance prescrit par θ.
 
 ### Résultats
 
-_(à compléter après les runs `run_benchmark.py` des jeux `_fv4`)_
+#### Jouet fv4 (512 cas, split 400/112)
+
+Run du 2027-01-01 (`runs/benchmark_toy_fv4.json`) :
+
+| Candidat | rel-L2 global | médiane | keff | Picard conv. | infér. (ms/cas) |
+|---|---|---|---|---|---|
+| M:ridge | **1.558e-03** | 2.27e-03 | 4.09e-04 | — | 0.03 |
+| M:pce | 3.055e-03 | 8.68e-04 | 4.72e-03 | — | 0.03 |
+| M:gp | 3.085e-03 | 8.72e-04 | 4.72e-03 | — | 0.11 |
+| M:mlp | 1.037e-02 | 3.16e-03 | 2.67e-03 | — | 0.04 |
+| M:rf | 1.306e-02 | 5.71e-03 | 3.24e-03 | — | 3.21 |
+| M:physique | 1.475e-02 | 3.95e-04 | 3.56e-04 | — | 20.76 |
+| C:ridge | 8.975e-03 | 1.69e-02 | 6.36e-03 | 0.01 | 502 |
+| C:gp | 1.425e-02 | 1.05e-02 | 6.32e-03 | 0.00 | 20548 |
+| C:mlp | 8.267e-02 | 3.12e-02 | 5.86e-03 | 0.25 | 499 |
+| C:pinn | 7.376e-01 | 2.51e-01 | 3.98e-02 | 1.00 | 775 |
+
+Extrapolation hors boîte (32 points, 28 valides — 4 diphasiques exclus par le
+garde-fou) : C:ridge **1.392e-02** ≈ M:physique 1.478e-02 ≪ M:mlp 3.987e-02
+≪ M:gp 9.664e-02. Courbes d'apprentissage : M:ridge 2.72e-03 (n=64) →
+1.56e-03 (n=400) ; C:ridge plate (~9e-03 dès n=64).
+
+Lecture :
+
+1. **M:ridge domine** (1.56e-03), un facteur ~6 devant C:ridge (8.98e-03) ;
+   M:pce/M:gp (~3.1e-03) suivent. La chaîne C reste freinée par le plancher
+   de résidu de ses MV (fraction convergée ≈ 0 pour C:ridge/C:gp).
+2. **M:physique s'effondre relativement** (2.5e-04 sur le jouet analytique
+   historique → 1.48e-02 ici) : `CalibratedPhysics(fuel_k_model="fink")`
+   linéarise autour du point de calibration du jouet *analytique* et ne
+   capture ni la loi k(T) Fink ni le couplage radial 4 anneaux. Sa médiane
+   reste excellente (3.95e-04) : quelques cas hors-la-loi dominent la
+   moyenne. C'est la contrepartie attendue du jeu plus « physique ».
+3. **C:pinn échoue** (7.4e-01) : Picard converge nominativement (1.00) vers
+   un état faux — le PINN thermique ne discrimine pas assez le champ de
+   températures. À relire avec le PINN M-side (non concerné : M ne passe pas
+   par Picard).
+4. **Extrapolation** : le modèle physique et C:ridge tiennent la boîte
+   (~1.4e-02), les M apprises dégradent (M:gp retombe vers sa moyenne
+   a priori, comportement classique déjà observé).
+
+#### DRAGON fv4 (64 cas, split 48/16)
+
+Run du 2027-01-01 (`runs/benchmark_dragon_fv4.json`). Référence
+déterministe : pas de plancher de bruit MC — les erreurs ci-dessous sont
+de l'erreur de substitut pur. `M:physique` est exclu (il reproduit le
+jouet, pas DRAGON).
+
+| Candidat | rel-L2 global | médiane | keff | Picard conv. | infér. (ms/cas) |
+|---|---|---|---|---|---|
+| C:gp | **1.806e-03** | 1.03e-02 | 6.13e-02 | 1.00 | 164.6 |
+| C:ridge | 2.007e-03 | 1.10e-02 | 1.55e-02 | 1.00 | 9.6 |
+| C:mlp | 2.142e-03 | 1.19e-02 | 2.90e-02 | 1.00 | 4.9 |
+| M:pce | 3.297e-03 | **5.03e-04** | **8.51e-05** | — | 0.14 |
+| M:ridge | 3.478e-03 | 2.81e-03 | 1.49e-03 | — | 0.14 |
+| M:gp | 6.376e-03 | 1.46e-03 | 9.78e-04 | — | 0.30 |
+| M:mlp | 1.281e-02 | 5.65e-03 | 7.57e-03 | — | 0.18 |
+| C:pinn | 1.392e-02 | 3.33e-02 | 1.44e-01 | 1.00 | 14.9 |
+| M:rf | 3.659e-02 | 1.25e-02 | 9.70e-03 | — | 20.9 |
+
+Extrapolation hors boîte (16 points, 14 valides — 2 diphasiques exclus
+par le garde-fou) : C:ridge **2.663e-03** ≪ M:mlp 4.420e-02 ≪ M:gp
+1.269e-01 ; erreur absolue max : C:ridge 105 contre M:mlp 1820 K et
+M:gp 4584 K.
+
+Lecture — **la métrique globale ne se lit pas au premier abord** :
+
+1. **`linear_power_w_m` domine la norme de Frobenius** (~98,7 % de
+   ‖Y‖_F sur le split test : ~1,8e4 W/m contre ~1e3 K) et ce champ est
+   plat axialement, prescrit par θ : la chaîne C démarre de la puissance
+   uniforme `P/H` et Picard converge en 1 itération (résidu nul,
+   `DragonSolver` ne sort que keff) — **la puissance est structurellement
+   exacte pour C** (bilan ~1e-16), quand M doit l'apprendre. Le rel-L2
+   global (1,8–2,1e-03 pour C) est donc flatteur pour C par construction ;
+   il se lit avec la médiane et keff.
+2. **Cas par cas, M écrase C** : médiane des rel-L2 par champ — M:pce
+   5,0e-04 contre ~1,1e-02 pour C (facteur 20) ; keff — M:pce 8,5e-05
+   (~10 pcm) contre C:ridge 1,5e-02 (~2000 pcm, soit ~85 % de l'écart-type
+   du keff du jeu, 0,025 : à peine mieux qu'un prédicteur moyen) et C:gp
+   6,1e-02 (~8000 pcm, *plus mauvais que la moyenne*). Chaque MV
+   mono-physique de C est entraîné sur **48 paires** (une itération de
+   Picard par cas) en entrée 20–140 dimensionnelle, et les erreurs
+   s'accumulent le long de la chaîne ; M:pce apprend θ → état convergé
+   directement, sur une variété lisse de faible dimension.
+3. **Picard est trivial sur DRAGON** : fraction convergée 1,00 en 1
+   itération pour toute chaîne C — le couplage itératif disparaît (ni
+   coût, ni retour physique : keff évalué sur le champ de températures
+   de la puissance prescrite par θ).
+4. **Inférence** : M 0,14–0,30 ms (M:rf 20,9) contre C 4,9–164,6 ms/cas ;
+   entraînement négligeable partout (< 2,6 s) sauf C:pinn (74 s).
+5. **Extrapolation** : C:ridge tient la boîte (2,7e-03, erreur max 105),
+   M:mlp/M:gp dérivent (max 1820/4584 K) — même comportement que sur le
+   jouet fv4 : la structure couplée ancre l'extrapolation, les modèles
+   appris dégradent hors boîte.
+6. **C:pinn** (PINN thermique dans la chaîne) dégrade la chaîne
+   (1,4e-02, keff 1,4e-01) : même diagnostic que sur le jouet fv4.
+
+#### OpenMC fv4 (64 cas)
+
+_(à compléter après le run `run_benchmark.py --dataset
+runs/doe_openmc_fv4.h5`)_
 
 ## Conclusion
 
