@@ -1,6 +1,10 @@
 """Tests du pipeline de données : θ, DOE, enregistrement, stockage HDF5."""
 from __future__ import annotations
 
+import importlib.util
+import sys
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -193,3 +197,101 @@ def test_store_rejects_bad_theta():
     case["theta"] = [1.0, 2.0]  # incomplet
     with pytest.raises(ValueError):
         store.add(case)
+
+
+# ------------------------------------------------- indice DOE + reprise --resume
+def test_store_case_index_roundtrip(tmp_path):
+    """L'indice DOE survit au HDF5, indépendamment de l'ordre de stockage."""
+    thetas = sample_theta(3, method="latin", seed=7)
+    store = CaseStore(theta_names=THETA_NAMES, neutronique="toy")
+    # ordre de complétion désynchronisé de l'ordre du plan (run parallèle)
+    for idx in (2, 0, 1):
+        case = run_case(OperatingPoint.from_vector(thetas[idx]), neutronique="toy")
+        case["index"] = idx
+        store.add(case)
+    path = tmp_path / "indexe.h5"
+    store.save(path)
+    ds = Dataset(path)
+    assert ds.case_index is not None
+    assert list(ds.case_index) == [2, 0, 1]  # ordre de stockage
+    # le θ stocké en position p est bien celui d'indice case_index[p]
+    for p in range(3):
+        assert np.array_equal(ds.theta[p], thetas[int(ds.case_index[p])])
+
+
+def test_store_sans_index_retrocompat(tmp_path):
+    """Un jeu sans clé `index` : pas de `meta/case_index` (rétrocompatibilité)."""
+    store = CaseStore(theta_names=THETA_NAMES, neutronique="toy")
+    store.add(run_case(OperatingPoint(), neutronique="toy"))
+    path = tmp_path / "sans_index.h5"
+    store.save(path)
+    assert Dataset(path).case_index is None
+
+
+def test_store_index_partiel_non_ecrit(tmp_path):
+    """Règle tout-ou-rien : un cas sans `index` supprime l'indice du fichier."""
+    store = CaseStore(theta_names=THETA_NAMES, neutronique="toy")
+    for idx in (0, 1):
+        case = run_case(OperatingPoint(), neutronique="toy")
+        case["index"] = idx
+        store.add(case)
+    store.add(run_case(OperatingPoint(), neutronique="toy"))  # sans index
+    path = tmp_path / "partiel.h5"
+    store.save(path)
+    assert Dataset(path).case_index is None
+
+
+@pytest.fixture(scope="module")
+def module_generate_data():
+    """Charge `benchmark/generate_data.py` (script hors paquet, via importlib)."""
+    racine = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location(
+        "generate_data", racine / "benchmark" / "generate_data.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_resume_ne_recalcule_que_les_indices_manquants(
+        tmp_path, monkeypatch, module_generate_data):
+    """Régression : dans un run parallèle les cas se terminent dans le
+    désordre ; `--resume` doit reprendre les indices manquants (et non une
+    tranche finale du plan, qui recalculerait des cas déjà faits)."""
+    gd = module_generate_data
+    out = tmp_path / "doe.h5"
+    real = gd._run_one
+    executes: list[int] = []
+    panne = {"idx": None}  # indice à faire échouer (None : aucune panne)
+
+    def flaky(job):
+        idx = job[0]
+        executes.append(idx)
+        if idx == panne["idx"]:
+            raise RuntimeError("panne simulée")
+        return real(job)
+
+    monkeypatch.setattr(gd, "_run_one", flaky)
+    argv = ["generate_data.py", "--n-cases", "6", "--neutronique", "toy",
+            "--out", str(out), "--workers", "1"]
+
+    # run 1 : le cas 3 échoue → 5 cas stockés, sortie en code 1
+    panne["idx"] = 3
+    executes.clear()
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as exc:
+        gd.main()
+    assert exc.value.code == 1
+    ds = Dataset(out)
+    assert sorted(int(i) for i in ds.case_index) == [0, 1, 2, 4, 5]
+
+    # run 2 : reprise — seul l'indice manquant (3) doit être recalculé
+    panne["idx"] = None
+    executes.clear()
+    monkeypatch.setattr(sys, "argv", argv + ["--resume"])
+    gd.main()
+    assert executes == [3]
+    ds = Dataset(out)
+    assert sorted(int(i) for i in ds.case_index) == list(range(6))
+    thetas = sample_theta(6, method="latin", seed=0)
+    for p in range(ds.n_cases):
+        assert np.array_equal(ds.theta[p], thetas[int(ds.case_index[p])])

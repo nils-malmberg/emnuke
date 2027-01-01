@@ -6,7 +6,8 @@ Disposition du fichier :
     /theta       (n_cas, 4) — vecteurs θ
     /converged/  {champ} : (n_cas, ...) — état convergé de la boucle
     /meta/       converged_flag, iterations, n_samples, standard_error,
-                 residuals (aplati + offsets)
+                 residuals (aplati + offsets), case_index (optionnel :
+                 indice DOE d'origine de chaque cas, pour --resume)
     /traj/{s}/   par solveur s : offsets (n_cas+1,), iteration,
                  in/{champ} et out/{champ} (n_appels, ...)
 
@@ -33,7 +34,14 @@ def _flatten(arr: np.ndarray) -> np.ndarray:
 
 
 class CaseStore:
-    """Accumulateur de cas en mémoire, écriture HDF5 en une fois."""
+    """Accumulateur de cas en mémoire, écriture HDF5 en une fois.
+
+    Chaque cas peut porter une clé optionnelle `index` : son indice dans le
+    plan d'expériences d'origine. Si (et seulement si) tous les cas la
+    portent, l'indice est persisté dans `meta/case_index` — les cas peuvent
+    alors être stockés dans n'importe quel ordre (p. ex. ordre de complétion
+    d'un run parallèle) et une reprise `--resume` reste correcte.
+    """
 
     def __init__(self, theta_names, neutronique: str = "toy",
                  extra_attrs: dict | None = None):
@@ -58,7 +66,11 @@ class CaseStore:
         if not self.cases:
             raise ValueError("aucun cas à enregistrer")
 
-        with h5py.File(path, "w") as f:
+        # écriture atomique : on remplit un fichier temporaire puis on le
+        # renomme — un run interrompu en pleine sauvegarde ne corrompt pas
+        # le point de contrôle précédent
+        tmp = path.with_name(path.name + ".tmp")
+        with h5py.File(tmp, "w") as f:
             f.attrs["theta_names"] = json.dumps(list(self.theta_names))
             f.attrs["neutronique"] = self.neutronique
             f.attrs["created"] = datetime.now(timezone.utc).isoformat()
@@ -88,6 +100,13 @@ class CaseStore:
             offsets = np.concatenate([[0], np.cumsum([len(c["residuals"]) for c in self.cases])])
             meta.create_dataset("residuals", data=res_flat)
             meta.create_dataset("residuals_offsets", data=offsets)
+            if all("index" in c for c in self.cases):
+                # indice DOE d'origine de chaque cas (indépendant de l'ordre de
+                # stockage) : reprise --resume correcte même après un run
+                # parallèle où les cas se terminent dans le désordre
+                meta.create_dataset(
+                    "case_index",
+                    data=np.array([c["index"] for c in self.cases], dtype=np.int64))
 
             # --- trajectoires (mêmes solveurs et champs pour tous les cas)
             traj = f.create_group("traj")
@@ -117,6 +136,8 @@ class CaseStore:
                         ds = sub.create_dataset(field, data=data)
                         sample = self.cases[0]["trajectories"][sname][0][key][field]
                         ds.attrs["shape"] = json.dumps(_shape_of(sample))
+        # remplace le point de contrôle précédent de façon atomique
+        tmp.replace(path)
         return path
 
 
@@ -160,6 +181,9 @@ class Dataset:
             self.standard_error = np.array(meta["standard_error"])
             self._residuals = np.array(meta["residuals"])
             self._residuals_offsets = np.array(meta["residuals_offsets"])
+            # indice DOE d'origine (None si le fichier ne le porte pas)
+            self.case_index = (np.array(meta["case_index"], dtype=np.int64)
+                               if "case_index" in meta else None)
 
     @property
     def n_cases(self) -> int:
