@@ -290,17 +290,27 @@ class DragonSolver(Solver):
     def _prepare_run_dir(self, run_dir: Path) -> None:
         """Prépare le répertoire de run : nettoyage, bibliothèque, modules CLE.
 
-        Un run échoué laisse un fichier ``_DUMMY`` obsolète ; ``kdiop_c``
-        (compilation CLE-2000) refuse alors d'écraser un fichier existant
-        (``open error 0``). On supprime donc systématiquement les résidus CLE
-        avant chaque run.
+        DRAGON ouvre ses fichiers intermédiaires (``UOX_TBH``, ``TF_EXC``, ...)
+        en création exclusive et ne les supprime qu'en terminaison normale : un
+        run abandonné (``XABORT``) laisse donc des résidus qui font échouer le
+        run suivant dès G2S (``unable to open file``). ``kdiop_c`` refuse de
+        plus d'écraser un ``_DUMMY`` obsolète (``open error 0``). On repart
+        donc d'un répertoire vierge à chaque run : tout y est supprimé sauf la
+        bibliothèque (symlink), les modules d'assertion CLE et le script
+        ``.x2m`` déjà rendu par ``write_inputs``.
         """
         cfg = self.config
         run_dir.mkdir(parents=True, exist_ok=True)
-        for motif in ("*_DUMMY", "_main*", "*.o2m"):
-            for junk in run_dir.glob(motif):
-                if junk.is_file() or junk.is_symlink():
-                    junk.unlink()
+        template_dir = Path(cfg.template_dir or DEFAULT_TEMPLATE_DIR)
+        keep = {cfg.library_file, "assertS.c2m", "assertV.c2m"}
+        keep.update(tpl.name.removesuffix(".j2") for tpl in template_dir.glob("*.j2"))
+        for entry in run_dir.iterdir():
+            if entry.name in keep:
+                continue
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
         # bibliothèque DRAGON : symlink (400 Mo, on ne copie pas)
         link = run_dir / cfg.library_file
         if not link.exists():  # absent ou symlink cassée

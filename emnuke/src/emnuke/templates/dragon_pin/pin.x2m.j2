@@ -55,7 +55,12 @@ LIBRARY := LIB: ::
     H1      = H1     {{ n_h1 }}
     O16     = O16    {{ n_o16_eau }}
  ;
-LIBRARY2 := USS: LIBRARY TRACK_SS :: EDIT 1 TRAN PASS 3 GRMIN {{ grmin }} ;
+* NOCO: suppress the mutual resonance shielding model between mixtures.
+* Required when the same resonant isotope (U238) sits in several fuel rings:
+* DRAGON would otherwise look for correlated-isotope records that the SHEM
+* probability-table library does not provide. Standard practice, cf. the
+* Rowland UO2/SHEM-295 reference case (uo2_295_kec5.c2m).
+LIBRARY2 := USS: LIBRARY TRACK_SS :: EDIT 1 TRAN PASS 3 NOCO GRMIN {{ grmin }} ;
 CP := ASM: LIBRARY2 TRACK TF_EXC :: EDIT 1 PIJ ;
 CALC := FLU: CP LIBRARY2 TRACK :: EDIT 1 TYPE K ;
 ECHO "pin run completed" ;

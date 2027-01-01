@@ -162,6 +162,43 @@ def test_water_density_follows_input(tmp_path):
     assert f"H1      = H1     {_dragon_real(water['H1'])}" in text
 
 
+# ------------------------------------------------------------- hygiène répertoire
+def test_prepare_run_dir_removes_stale_intermediates(tmp_path):
+    """Régression : un run DRAGON abandonné (XABORT) laisse des intermédiaires
+    CLE (``UOX_TBH``, ``TF_EXC``, ...) que le run suivant refuse d'écraser
+    (``unable to open file``). ``_prepare_run_dir`` repart d'un répertoire
+    vierge : tout est supprimé sauf la symlink bibliothèque, les modules
+    d'assertion CLE et le script ``.x2m`` déjà rendu par ``write_inputs``."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    for name in ("assertS.c2m", "assertV.c2m"):
+        (data_dir / name).write_text("", encoding="utf-8")
+    cfg = make_config(
+        tmp_path,
+        draglib_dir=tmp_path / "lib",  # la cible du symlink n'a pas d'importance
+        dragon_data_dir=data_dir,
+    )
+    solver = DragonSolver(cfg)
+    run_dir = tmp_path / "run"
+    solver.write_inputs(make_inputs(), run_dir)
+    # résidus typiques d'un run abandonné
+    for name in ("UOX_TBH", "TF_EXC", "lib_DUMMY", "main.o2m"):
+        (run_dir / name).write_text("residu", encoding="utf-8")
+    (run_dir / "sous_repertoire").mkdir()
+    (run_dir / "sous_repertoire" / "fichier").write_text("residu", encoding="utf-8")
+
+    solver._prepare_run_dir(run_dir)
+
+    assert {p.name for p in run_dir.iterdir()} == {
+        "pin.x2m",
+        "DLIB_295",
+        "assertS.c2m",
+        "assertV.c2m",
+    }
+    assert (run_dir / "DLIB_295").is_symlink()
+    assert (run_dir / "pin.x2m").read_text(encoding="utf-8")  # non écrasé
+
+
 # ------------------------------------------------------------- multi-anneaux
 def test_multi_ring_geometry(tmp_path):
     solver = DragonSolver(make_config(tmp_path, n_rings=3))
