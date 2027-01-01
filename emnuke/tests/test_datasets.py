@@ -126,6 +126,35 @@ def test_run_case_structure():
         assert {"inputs", "outputs"} <= set(calls[0])
 
 
+def test_run_case_thermal_fv_multi_ring():
+    """`run_case` transmet thermal/n_rings : solveur fv + ring_temperatures (n, n_rings)."""
+    case = run_case(OperatingPoint(), neutronique="toy",
+                    thermal="fv", n_rings=2)
+    assert case["converged_flag"]
+    assert "thermal_rod_fv" in case["trajectories"]
+    rings = case["converged"]["ring_temperatures"]
+    assert rings.shape == (20, 2)
+    assert np.isfinite(rings).all() and (rings > 0).all()
+
+
+def test_store_extra_attrs_roundtrip(tmp_path):
+    """La traçabilité (thermal, n_rings, kwargs) survit au HDF5."""
+    attrs = {"thermal": "fv", "n_rings": 4, "dragon_kwargs": {"threads": 2}}
+    store = CaseStore(theta_names=THETA_NAMES, neutronique="dragon",
+                      extra_attrs=attrs)
+    store.add(run_case(OperatingPoint(), neutronique="toy"))
+    path = tmp_path / "attrs.h5"
+    store.save(path)
+    ds = Dataset(path)
+    assert ds.extra_attrs == attrs
+    # jeu sans attribut : défauts vides (rétrocompatibilité)
+    store2 = CaseStore(theta_names=THETA_NAMES)
+    store2.add(run_case(OperatingPoint(), neutronique="toy"))
+    path2 = tmp_path / "sans.h5"
+    store2.save(path2)
+    assert Dataset(path2).extra_attrs == {}
+
+
 def test_dataset_roundtrip(petit_jeu):
     ds = Dataset(petit_jeu)
     assert ds.n_cases == 3

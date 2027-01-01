@@ -73,6 +73,25 @@ def test_split_cases(jeu):
     assert set(tr1) | set(te1) == set(range(jeu.n_cases))  # exhaustif
 
 
+def test_physics_kwargs_depuis_extra_attrs():
+    """`_physics_kwargs` déduit CalibratedPhysics du HDF5 (défauts si absent)."""
+    import types
+
+    # jeu historique : pas d'attribut thermal/n_rings → comportement inchangé
+    assert rb._physics_kwargs(types.SimpleNamespace(extra_attrs={})) == {
+        "n_rings": 1, "fuel_k_model": "const"}
+    attrs = {"thermal": "fv", "n_rings": 4}
+    assert rb._physics_kwargs(types.SimpleNamespace(extra_attrs=attrs)) == {
+        "n_rings": 4, "fuel_k_model": "fink"}
+    # attributs partiels : chaque défaut indépendant
+    assert rb._physics_kwargs(
+        types.SimpleNamespace(extra_attrs={"n_rings": 2})) == {
+        "n_rings": 2, "fuel_k_model": "const"}
+
+
+
+
+
 def test_pairs_subset(jeu):
     Xf, Yf, _, _ = jeu.training_pairs("toy_neutronics")
     case_idx = jeu.trajectory_case_index("toy_neutronics")
@@ -231,6 +250,9 @@ def test_drop_toy_only():
     assert kept == ["M:physique", "M:gp"] and dropped == []
     # OpenMC : M:physique exclu (CalibratedPhysics reproduit le jouet)
     kept, dropped = rb._drop_toy_only(["M:physique", "M:gp"], "openmc")
+    assert kept == ["M:gp"] and dropped == ["M:physique"]
+    # DRAGON : idem (keff ≈ 1,3 hors de la loi du jouet, pas de statistiques MC)
+    kept, dropped = rb._drop_toy_only(["M:physique", "M:gp"], "dragon")
     assert kept == ["M:gp"] and dropped == ["M:physique"]
     # "reference" jamais filtré
     kept, dropped = rb._drop_toy_only(["reference"], "openmc")

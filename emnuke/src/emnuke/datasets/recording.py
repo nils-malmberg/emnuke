@@ -47,6 +47,7 @@ def run_case(
     openmc_kwargs: dict | None = None,
     dragon_kwargs: dict | None = None,
     thermal: str = "analytique",
+    n_rings: int = 1,
 ) -> dict:
     """Boucle couplée complète pour un θ, avec journalisation.
 
@@ -55,6 +56,7 @@ def run_case(
     `dragon_kwargs` : surcharges de `DragonConfig` (executable, threads,
     timeout_s…) pour neutronique="dragon".
     `thermal` : "analytique" ou "fv" (voir `build_solvers`).
+    `n_rings` : anneaux radiaux de combustible (champ `ring_temperatures`).
 
     Retourne un dictionnaire :
     - `theta` : vecteur (4,) ;
@@ -77,7 +79,7 @@ def run_case(
 
     raw = build_solvers(theta, neutronique=neutronique, work_dir=work_dir,
                         openmc_kwargs=openmc_kwargs, dragon_kwargs=dragon_kwargs,
-                        thermal=thermal)
+                        thermal=thermal, n_rings=n_rings)
     logged = [LoggingSolver(s) for s in raw]
     loop = CoupledLoop(logged, **kwargs)
     res = loop.run(initial_state(theta))

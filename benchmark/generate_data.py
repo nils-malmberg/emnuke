@@ -8,15 +8,24 @@ Tout est écrit dans un fichier HDF5 (voir `emnuke.datasets.store`).
 Exemples :
 
     python benchmark/generate_data.py --neutronique toy --n-cases 512 \
-        --out runs/doe_toy.h5 --workers 8
+        --out runs/doe_toy_fv4.h5 --workers 8 --thermal fv --n-rings 4
 
     python benchmark/generate_data.py --neutronique openmc --n-cases 64 \
-        --out runs/doe_openmc.h5 --workers 6 --threads 2 \
-        --particles 6000 --batches 160 --inactive 60
+        --out runs/doe_openmc_fv4.h5 --workers 6 --threads 2 \
+        --particles 6000 --batches 160 --inactive 60 \
+        --thermal fv --n-rings 4
+
+    python benchmark/generate_data.py --neutronique dragon --n-cases 64 \
+        --out runs/doe_dragon.h5 --workers 6 --dragon-threads 2 \
+        --thermal fv --n-rings 4
 
 La statistique OpenMC par défaut (10 000 × 250) est coûteuse (~90 s/appel sur
 12 cœurs) ; les valeurs ci-dessus divisent le coût par ~4 pour un keff à
 ~10 pcm — compromis acceptable pour une première campagne DOE.
+
+Le réglage thermique (`--thermal`, `--n-rings`) est consigné dans le HDF5
+(traçabilité) : le benchmark le relit pour rester cohérent (référence
+d'extrapolation, modèle physique calibré).
 """
 from __future__ import annotations
 
@@ -37,21 +46,30 @@ from emnuke.operating import OperatingPoint
 def _run_one(job: tuple) -> dict:
     """Un cas complet (fonction de niveau module pour le parallélisme).
 
-    `job` = (idx, θ, neutronique, work_dir, openmc_kwargs).
+    `job` = (idx, θ, neutronique, work_dir, openmc_kwargs, thermal, n_rings,
+    dragon_kwargs).
     """
-    idx, theta_vec, neutronique, work_dir, openmc_kwargs = job
+    idx, theta_vec, neutronique, work_dir, openmc_kwargs, thermal, n_rings, \
+        dragon_kwargs = job
     theta = OperatingPoint.from_vector(theta_vec)
     wd = None
-    if neutronique == "openmc":
+    if neutronique in ("openmc", "dragon"):
         wd = str(Path(work_dir) / f"case_{idx:06d}")
     return run_case(theta, neutronique=neutronique, work_dir=wd,
-                    openmc_kwargs=openmc_kwargs)
+                    openmc_kwargs=openmc_kwargs, dragon_kwargs=dragon_kwargs,
+                    thermal=thermal, n_rings=n_rings)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--n-cases", type=int, default=512)
-    ap.add_argument("--neutronique", choices=["toy", "openmc"], default="toy")
+    ap.add_argument("--neutronique", choices=["toy", "openmc", "dragon"],
+                    default="toy")
+    ap.add_argument("--thermal", choices=["analytique", "fv"],
+                    default="analytique",
+                    help="solveur thermique du couplage (consigné dans le HDF5)")
+    ap.add_argument("--n-rings", type=int, default=1,
+                    help="anneaux radiaux de combustible (champ ring_temperatures)")
     ap.add_argument("--method", choices=["latin", "sobol"], default="latin")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", type=Path, default=Path("runs/doe.h5"))
@@ -67,6 +85,9 @@ def main() -> None:
                     help="batches inactives OpenMC (défaut : 100)")
     ap.add_argument("--threads", type=int, default=None,
                     help="threads OpenMP par appel OpenMC (défaut : tout le nœud)")
+    ap.add_argument("--dragon-threads", type=int, default=None,
+                    help="threads OpenMP par appel DRAGON (neutronique dragon ; "
+                         "à réduire quand --workers parallélise les cas)")
     args = ap.parse_args()
 
     openmc_kwargs: dict = {}
@@ -74,12 +95,19 @@ def main() -> None:
         val = getattr(args, key)
         if val is not None:
             openmc_kwargs[key] = val
+    dragon_kwargs: dict = {}
+    if args.dragon_threads is not None:
+        dragon_kwargs["threads"] = args.dragon_threads
 
     thetas = sample_theta(args.n_cases, method=args.method, seed=args.seed)
 
-    # traçabilité : les réglages OpenMC utilisés sont écrits dans le HDF5,
-    # pour que le benchmark puisse les réutiliser (référence d'extrapolation)
-    extra_attrs = {"openmc_kwargs": openmc_kwargs} if openmc_kwargs else None
+    # traçabilité : réglages utilisés écrits dans le HDF5, pour que le benchmark
+    # puisse les réutiliser (référence d'extrapolation, modèle physique calibré)
+    extra_attrs: dict = {"thermal": args.thermal, "n_rings": args.n_rings}
+    if openmc_kwargs:
+        extra_attrs["openmc_kwargs"] = openmc_kwargs
+    if dragon_kwargs:
+        extra_attrs["dragon_kwargs"] = dragon_kwargs
     start_done = 0
     store = CaseStore(theta_names=("power_w", "mdot_kg_s", "t_inlet_k", "enrichment_pct"),
                       neutronique=args.neutronique, extra_attrs=extra_attrs)
@@ -87,6 +115,18 @@ def main() -> None:
         from emnuke.datasets import Dataset
 
         old = Dataset(args.out)
+        # la reprise n'a de sens que si la configuration thermique/neutronique
+        # est identique à celle du fichier existant
+        old_attrs = old.extra_attrs or {}
+        if (old_attrs.get("thermal", "analytique") != args.thermal
+                or int(old_attrs.get("n_rings", 1)) != args.n_rings
+                or old.neutronique != args.neutronique):
+            sys.exit(
+                "incohérence --resume : le fichier existant a été généré avec "
+                f"neutronique={old.neutronique!r}, thermal="
+                f"{old_attrs.get('thermal', 'analytique')!r}, n_rings="
+                f"{old_attrs.get('n_rings', 1)} ; demandé : "
+                f"{args.neutronique!r}, {args.thermal!r}, {args.n_rings}")
         start_done = old.n_cases
         # on recharge les cas existants dans le store
         for i in range(start_done):
@@ -94,7 +134,8 @@ def main() -> None:
         print(f"reprise : {start_done} cas déjà présents, {args.n_cases - start_done} à venir")
 
     work_dir = args.out.with_suffix("")  # runs/doe_toy/case_000001/...
-    jobs = [(i, thetas[i], args.neutronique, str(work_dir), openmc_kwargs)
+    jobs = [(i, thetas[i], args.neutronique, str(work_dir), openmc_kwargs,
+             args.thermal, args.n_rings, dragon_kwargs)
             for i in range(start_done, args.n_cases)]
 
     t0 = time.time()
@@ -113,7 +154,7 @@ def main() -> None:
                 done = len(store)
                 # point de contrôle fréquent : un cas OpenMC coûte ~7 min,
                 # on ne doit pas tout perdre si le run est interrompu
-                if done % 8 == 0 or done == args.n_cases:
+                if done > 0 and (done % 8 == 0 or done == args.n_cases):
                     print(f"  {done}/{args.n_cases} cas "
                           f"({time.time() - t0:.0f} s)", flush=True)
                     store.save(args.out)
@@ -128,11 +169,11 @@ def main() -> None:
             if len(store) % 32 == 0:
                 print(f"  {len(store)}/{args.n_cases} cas "
                       f"({time.time() - t0:.0f} s)", flush=True)
-    store.save(args.out)
-
     if not store.cases:
         print("aucun cas n'a pu être calculé", file=sys.stderr)
         sys.exit(1)
+
+    store.save(args.out)
 
     flags = np.array([c["converged_flag"] for c in store.cases])
     iters = np.array([c["iterations"] for c in store.cases])

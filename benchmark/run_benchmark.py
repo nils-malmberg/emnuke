@@ -7,10 +7,11 @@ Picard (C) ?
 Candidats :
 
 - **M** — métamodèles multiphysiques (`MultiphysicsMetamodel`, θ → tous les
-  champs convergés : 142 sur le jouet, 163 sur OpenMC, n_rings = 1) : gp/pce avec réduction
+  champs convergés : 142 sur le jouet, 163 sur OpenMC, n_rings = 1 ; +20
+  colonnes par anneau radial au-delà de 1) : gp/pce avec réduction
   ACP des sorties, mlp, ridge, rf, plus le modèle physique calibré
   `CalibratedPhysics` (sans entraînement, **jouet uniquement** : il reproduit
-  la neutronique du jouet, pas celle d'OpenMC — exclu des jeux OpenMC) ;
+  la neutronique du jouet, pas celle d'OpenMC/DRAGON — exclu des autres jeux) ;
 - **C** — un métamodèle par solveur (mêmes familles), réinsérés dans la boucle
   de Picard inchangée (`run_chain`) ; `C:pinn` remplace le solveur thermique
   par le PINN expérimental (les autres solveurs restent en ridge) ;
@@ -33,6 +34,14 @@ Exemples :
     # jeu OpenMC : la référence d'extrapolation doit utiliser la même neutronique
     python benchmark/run_benchmark.py --dataset runs/doe_openmc.h5 \
         --n-train 48 --neutronique openmc --extrapolation --n-extrap 16
+
+    # jeu DRAGON (déterministe, référence d'extrapolation ~10 s/point)
+    python benchmark/run_benchmark.py --dataset runs/doe_dragon.h5 \
+        --n-train 48 --neutronique dragon --extrapolation --n-extrap 16
+
+Le réglage thermique du jeu (solveur, nombre d'anneaux) est relu depuis le
+HDF5 (traçabilité) : référence d'extrapolation et `CalibratedPhysics`
+restent cohérents avec les données entraînées.
 """
 from __future__ import annotations
 
@@ -87,8 +96,20 @@ DEFAULT_CANDIDATES = (
 #: candidats réservés au jeu jouet : `CalibratedPhysics` reproduit le jouet
 #: (loi keff ≈ 1, forme axiale cosinus, constantes de contre-réaction du jouet)
 #: et ne produit pas les grandeurs statistiques MC (keff_std,
-#: linear_power_std_w_m) — non applicable aux jeux OpenMC (163 colonnes)
+#: linear_power_std_w_m) — non applicable aux jeux OpenMC/DRAGON
 TOY_ONLY = ("M:physique",)
+
+
+def _physics_kwargs(ds) -> dict:
+    """Argument de `CalibratedPhysics` déduit du HDF5 (`thermal`, `n_rings`).
+
+    Les jeux historiques (sans attribut) gardent les défauts (thermique
+    analytique, n_rings = 1, k_fuel constant) : comportement inchangé.
+    """
+    attrs = ds.extra_attrs or {}
+    thermal = attrs.get("thermal", "analytique")
+    return {"n_rings": int(attrs.get("n_rings", 1)),
+            "fuel_k_model": "fink" if thermal == "fv" else "const"}
 
 #: familles mono-physiques utilisables dans la chaîne « C » (PCE exclue :
 #: 40 entrées par solveur → base de 11 400 termes au degré 3)
@@ -300,7 +321,7 @@ def evaluate(label: str, ds, M_all: np.ndarray, theta_fit, theta_eval,
         if kind == "M":
             if fam == "physique":
                 t0 = time.perf_counter()
-                phys = CalibratedPhysics()
+                phys = CalibratedPhysics(**_physics_kwargs(ds))
                 calib_s = time.perf_counter() - t0
                 t0 = time.perf_counter()
                 Y_pred = phys.predict(ds.theta[theta_eval])
@@ -380,18 +401,22 @@ def extrapolation_points(n: int, seed: int) -> np.ndarray:
 def _run_ref_case(job: tuple) -> dict | None:
     """Un point de référence (niveau module, pour le parallélisme).
 
-    `job` = (i, θ, neutronique, work_dir, openmc_kwargs). Retourne le cas,
-    ou None si le point est diphasique (garde-fou du solveur de canal).
+    `job` = (i, θ, neutronique, work_dir, openmc_kwargs, thermal, n_rings,
+    dragon_kwargs). Retourne le cas, ou None si le point est diphasique
+    (garde-fou du solveur de canal).
     """
     from emnuke.datasets import run_case
 
-    i, t, neutronique, work_dir, openmc_kwargs = job
+    i, t, neutronique, work_dir, openmc_kwargs, thermal, n_rings, \
+        dragon_kwargs = job
     wd = None
-    if neutronique == "openmc":
+    if neutronique in ("openmc", "dragon"):
         wd = str(Path(work_dir) / f"extrap_{i:06d}")
     try:
         return run_case(OperatingPoint.from_vector(t), neutronique=neutronique,
-                        work_dir=wd, openmc_kwargs=openmc_kwargs)
+                        work_dir=wd, openmc_kwargs=openmc_kwargs,
+                        dragon_kwargs=dragon_kwargs, thermal=thermal,
+                        n_rings=n_rings)
     except ValueError as exc:
         if "diphasique" in str(exc):
             return None
@@ -400,12 +425,16 @@ def _run_ref_case(job: tuple) -> dict | None:
 
 def analytical_reference(theta_points: np.ndarray, layout,
                          neutronique: str = "toy", work_dir: str | None = None,
-                         workers: int = 1, openmc_kwargs: dict | None = None):
+                         workers: int = 1, openmc_kwargs: dict | None = None,
+                         dragon_kwargs: dict | None = None,
+                         thermal: str = "analytique", n_rings: int = 1):
     """Référence sur des points arbitraires (chaîne sans entraînement).
 
-    `neutronique` : "toy" (instantané, gratuit) ou "openmc" (référence coûteuse ;
-    `work_dir` obligatoire, un sous-dossier par appel OpenMC). `workers` > 1
-    parallélise les points (OpenMC : chaque point est indépendant).
+    `neutronique` : "toy" (instantané, gratuit), "openmc" (référence coûteuse ;
+    `work_dir` obligatoire, un sous-dossier par appel OpenMC) ou "dragon"
+    (déterministe, ~10 s/point, idem work_dir). `workers` > 1 parallélise les
+    points (OpenMC/DRAGON : chaque point est indépendant). `thermal`/`n_rings`
+    doivent correspondre au jeu de données (traçabilité HDF5).
 
     Les points non physiques (régime diphasique, refusé par le solveur de canal)
     sont comptés et exclus : la référence n'existe que sur le domaine valide.
@@ -413,7 +442,8 @@ def analytical_reference(theta_points: np.ndarray, layout,
     comptés et signalés (état tronqué). Retourne
     (θ_valides, Y_valides, n_diphasiques_exclus, n_nonconvergés).
     """
-    jobs = [(i, t, neutronique, work_dir, openmc_kwargs or {})
+    jobs = [(i, t, neutronique, work_dir, openmc_kwargs or {}, thermal, n_rings,
+             dragon_kwargs or {})
             for i, t in enumerate(theta_points)]
     if workers > 1 and len(jobs) > 1:
         from concurrent.futures import ProcessPoolExecutor
@@ -440,12 +470,15 @@ def analytical_reference(theta_points: np.ndarray, layout,
 
 def extrapolation(ds, M_all, theta_tr, layout, candidates, n_points, seed,
                   neutronique: str = "toy", work_dir: str | None = None,
-                  workers: int = 1, openmc_kwargs: dict | None = None) -> dict:
+                  workers: int = 1, openmc_kwargs: dict | None = None,
+                  dragon_kwargs: dict | None = None,
+                  thermal: str = "analytique", n_rings: int = 1) -> dict:
     """Compare les candidats à la chaîne de référence hors de la boîte θ."""
     pts = extrapolation_points(n_points, seed)
     theta_ref, Y_ref, excluded, nonconv = analytical_reference(
         pts, layout, neutronique=neutronique, work_dir=work_dir,
-        workers=workers, openmc_kwargs=openmc_kwargs)
+        workers=workers, openmc_kwargs=openmc_kwargs,
+        dragon_kwargs=dragon_kwargs, thermal=thermal, n_rings=n_rings)
     out: dict = {
         "n_points": int(len(pts)),
         "excluded_two_phase": int(excluded),
@@ -458,7 +491,7 @@ def extrapolation(ds, M_all, theta_tr, layout, candidates, n_points, seed,
     for label in candidates:
         kind, fam = label.split(":")
         if label == "M:physique":
-            Y_pred = CalibratedPhysics().predict(theta_ref)
+            Y_pred = CalibratedPhysics(**_physics_kwargs(ds)).predict(theta_ref)
         elif kind == "M":
             spec = M_CANDIDATES[fam]
             Y_pred, _, _, _ = fit_predict_multiphysics(
@@ -533,7 +566,8 @@ def main(argv=None) -> None:
     ap.add_argument("--extrapolation", action="store_true",
                     help="évaluation hors de la boîte θ (référence recalculée)")
     ap.add_argument("--n-extrap", type=int, default=32, help="points d'extrapolation")
-    ap.add_argument("--neutronique", choices=["toy", "openmc"], default="toy",
+    ap.add_argument("--neutronique", choices=["toy", "openmc", "dragon"],
+                    default="toy",
                     help="neutronique de la référence d'extrapolation "
                          "(doit correspondre au jeu de données)")
     ap.add_argument("--extrap-workers", type=int, default=1,
@@ -542,6 +576,12 @@ def main(argv=None) -> None:
     args = ap.parse_args(argv)
 
     ds = Dataset(args.dataset)
+    # traçabilité HDF5 du jeu : réglages thermiques/neutroniques utilisés à la
+    # génération — la référence d'extrapolation et CalibratedPhysics doivent
+    # rester cohérents avec les données entraînées (défauts : jeux historiques)
+    attrs = ds.extra_attrs or {}
+    thermal = attrs.get("thermal", "analytique")
+    n_rings = int(attrs.get("n_rings", 1))
     theta_tr, theta_te = split_cases(ds, args.n_train, args.seed)
     M_all, _ = ds.converged_matrix()
     layout = field_layout(ds)
@@ -577,6 +617,8 @@ def main(argv=None) -> None:
             "n_test": int(len(theta_te)),
             "seed": int(args.seed),
             "neutronique": args.neutronique,
+            "thermal": thermal,
+            "n_rings": n_rings,
             "dz_m": float(dz),
             "date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         },
@@ -612,11 +654,10 @@ def main(argv=None) -> None:
             print(f"  {', '.join(ex_dropped)} exclu(s) en extrapolation : "
                   f"modèle physique calibré réservé au jouet", flush=True)
         wd = None
-        if args.neutronique == "openmc":
+        if args.neutronique in ("openmc", "dragon"):
             wd = str(args.dataset.with_suffix("") / "extrap_runs")
-        # réutilise la statistique Monte Carlo du jeu (traçabilité HDF5),
-        # sinon défauts OpenMC (lents) — avertissement dans ce cas
-        openmc_kwargs = ds.extra_attrs.get("openmc_kwargs")
+        # réutilise les réglages du jeu (traçabilité HDF5), sinon défauts
+        openmc_kwargs = attrs.get("openmc_kwargs")
         if args.neutronique == "openmc" and not openmc_kwargs:
             print("  attention : réglages Monte Carlo inconnus pour ce jeu ; "
                   "défauts OpenMC utilisés (référence lente)", flush=True)
@@ -624,7 +665,9 @@ def main(argv=None) -> None:
         payload["extrapolation"] = extrapolation(
             ds, M_all, theta_tr, layout, ex, args.n_extrap, args.seed,
             neutronique=args.neutronique, work_dir=wd,
-            workers=args.extrap_workers, openmc_kwargs=openmc_kwargs)
+            workers=args.extrap_workers, openmc_kwargs=openmc_kwargs,
+            dragon_kwargs=attrs.get("dragon_kwargs"),
+            thermal=thermal, n_rings=n_rings)
         _dump()
 
     print(f"\nrésultats écrits dans {args.out}")
