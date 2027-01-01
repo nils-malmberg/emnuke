@@ -56,6 +56,9 @@ python benchmark/run_benchmark.py --dataset runs/doe_toy.h5 \
   sous-processus CLE-2000) validé contre OpenMC — sensibilités différentielles
   reproduites à quelques % (enrichissement, Doppler, densité modérateur), ~10 s
   par appel sans bruit statistique.
+- **Phase 3 (fv / 4 anneaux)** : thermique volumes finis avec k(T) Fink et
+  champ radial de 4 anneaux ; jeux DOE `doe_toy_fv4` (512), `doe_openmc_fv4`
+  (64) et `doe_dragon` (64, référence déterministe) ; rejeu M vs C en cours.
 
 Détail complet : [benchmark](docs/benchmark.md),
 [DRAGON](docs/dragon.md).

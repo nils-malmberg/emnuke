@@ -38,7 +38,7 @@ La chaîne de modules CLE-2000, validée bout en bout :
 | `TRACK_SS` | `SYBILT` | tracé de caractéristiques, flux d'auto-écrantage |
 | `UOX_TBH` | `G2S` | géométrie → structure en régions plates (`SALT`) |
 | `LIBRARY` | `LIB` | bibliothèque `DLIB_295` (JEFF-3.1.1, structure SHEM-295), tables de probabilités `CALENDF 3 PT`, correction de transport `CTRA APOL` |
-| `LIBRARY2` | `USS` | auto-écrantage par sous-groupes, `TRAN PASS 3 GRMIN 52` |
+| `LIBRARY2` | `USS` | auto-écrantage par sous-groupes, `TRAN PASS 3 NOCO GRMIN 52` |
 | `CP` | `ASM` | probabilités de collision (`EDIT 1 PIJ`) |
 | `CALC` | `FLU` | résolution du problème de valeur propre, `TYPE K` |
 
@@ -74,7 +74,14 @@ Points de syntaxe CLE-2000 (validés par exécution, pas par documentation) :
 - l'eau est saisie par entrées **explicites** `H1` et `O16` en ratio 2:1
   (densités calculées en Python) plutôt que par `H1_H2O` ;
 - le gap quasi-vide porte `O16 = 3.76439E-6`, valeur reprise du cas de
-  référence APOLLO/ASSBLY (`Mix_UOX.c2m`) ; il ne joue aucun rôle dans k.
+  référence APOLLO/ASSBLY (`Mix_UOX.c2m`) ; il ne joue aucun rôle dans k ;
+- `NOCO` (pas d'isotopes corrélés) sur `USS` : en multi-anneaux, le $^{238}$U
+  porte 4 enregistrements résonants corrélés que `DLIB_295` ne contient pas —
+  sans `NOCO`, DRAGON abandonne avec `UNABLE TO FIND CORRELATED ISOTOPE U238
+  0002` (`USSIST.f`). C'est la pratique standard des cas Rowland
+  (`uo2_295_kec5.c2m` : `TRAN PASS 4 NOCO GRMIN 52`, assertS 1,301334) ;
+  validé : 4 anneaux keff = 1,31085 (échec avant), 1 anneau inchangé
+  (keff = 1,307246).
 
 ## Solveur `emnuke`
 
@@ -113,9 +120,16 @@ Contrat d'exécution par sous-processus :
 
 1. répertoire de run `call_NNNNN/` : symlink `DLIB_295` (400 Mo, non copiée),
    copies de `assertS.c2m`/`assertV.c2m`, script `.x2m` ;
-2. **nettoyage préalable** des résidus CLE (`*_DUMMY`, `_main*`, `*.o2m`) :
-   un run échoué laisse un `_DUMMY` obsolète et `kdiop_c` refuse alors
-   d'écraser un fichier existant (`open error 0`) — piège résolu ;
+2. **nettoyage préalable intégral** : `_prepare_run_dir` vide le répertoire
+   (symlink bibliothèque, modules d'assertion et script `.x2m` rendu
+   conservés). Deux pièges CLE-2000 motivent ce choix :
+   - un run échoué laisse un `_DUMMY` obsolète et `kdiop_c` refuse alors
+     d'écraser un fichier existant (`open error 0`) ;
+   - DRAGON ouvre ses intermédiaires (`UOX_TBH`, `TF_EXC`, ...) en création
+     exclusive (`KDROPN`, `IERCOD=2`) et ne les supprime qu'en terminaison
+     normale : un run abandonné (`XABORT`) les laisse et le run suivant
+     échoue dès G2S (`dramod: unable to open file 'UOX_TBH'`). Les deux
+     pièges sont couverts par un test de régression ;
 3. script sur stdin, listing sur stdout, `NO_STOP_MESSAGE=1` ;
 4. succès = code retour nul **et** marqueur `normal end of execution` ;
    `keff` = dernière occurrence de `FINAL KEFF=` dans le listing.
@@ -188,5 +202,9 @@ valeur absolute est requise.
 - mono-maille 2D (X-Y) : la dimension axiale est moyennée (pas de couplage
   axial ni de maille multiple) ;
 - perspectives : profil EF k(T), remplacement d'OpenMC par DRAGON dans la
-  chaîne « C » du benchmark (suppression du plancher statistique), option
-  `"dragon"` dans les choix `--neutronique` du DOE.
+  chaîne « C » du benchmark (suppression du plancher statistique).
+
+L'option `"dragon"` dans les choix `--neutronique` du DOE est réalisée
+(Phase 3) : campagne de 64 cas fv/4 anneaux (`runs/doe_dragon.h5`, ~15 s/cas,
+keff 1,314–1,408), réutilisée par `benchmark/run_benchmark.py` comme
+référence physique déterministe des métamodèles.

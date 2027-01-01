@@ -20,7 +20,10 @@ valide un solveur) mais paie le couplage itératif.
 ## Protocole
 
 - **Jeu** : 512 cas convergés (`runs/doe_toy.h5`, DOE latin hypercube,
-  neutronique jouet) ; split entraînement/test 400/112, graine fixe ;
+  neutronique jouet) ; split entraînement/test 400/112, graine fixe.
+  La Phase 3 ajoute des jeux `_fv4` (thermique volumes finis k(T) Fink,
+  4 anneaux radiaux) : jouet 512 cas (`runs/doe_toy_fv4.h5`), OpenMC 64 cas
+  (`runs/doe_openmc_fv4.h5`) et DRAGON 64 cas (`runs/doe_dragon.h5`) ;
 - **Candidats par défaut** : `M:gp`, `M:pce`, `M:mlp`, `M:ridge`, `M:rf`,
   `M:physique`, `C:ridge`, `C:mlp`, `C:gp` (+ `C:pinn` avec `--pinn`).
   `M:physique` est **réservé au jouet** : `CalibratedPhysics` reproduit la
@@ -71,24 +74,37 @@ python benchmark/run_benchmark.py \
     --n-train 400 --pinn --learning-curves --extrapolation --n-extrap 32
 ```
 
-Options : `--only M:gp,C:ridge` (sous-ensemble), `--seed`, `--n-extrap`,
-`--neutronique toy|openmc`. Sortie : JSON (`meta` / `results` /
-`learning_curves` / `extrapolation`) + tableau console.
-
-### Jeu OpenMC (référence coûteuse)
-
-Même protocole sur le jeu `runs/doe_openmc.h5` (64 cas, statistique Monte
-Carlo réduite). La référence d'**extrapolation** doit être recalculée avec la
-**même neutronique** que le jeu — sinon la référence toy est incohérente :
+Rejeu Phase 3 (jeux `_fv4`, 4 anneaux) :
 
 ```bash
-python benchmark/run_benchmark.py --dataset runs/doe_openmc.h5 \
-    --n-train 48 --neutronique openmc --extrapolation --n-extrap 16 \
-    --extrap-workers 6 --pinn --out runs/benchmark_openmc.json
+python benchmark/run_benchmark.py \
+    --dataset runs/doe_toy_fv4.h5 --out runs/benchmark_toy_fv4.json \
+    --n-train 400 --pinn --learning-curves --extrapolation --n-extrap 32
 ```
 
-(commande complète du run du 2026-12-30 ; l'environnement doit fournir
-`openmc` sur le PATH et `OPENMC_CROSS_SECTIONS` vers les sections efficaces.)
+Options : `--only M:gp,C:ridge` (sous-ensemble), `--seed`, `--n-extrap`,
+`--neutronique toy|openmc|dragon`. Sortie : JSON (`meta` / `results` /
+`learning_curves` / `extrapolation`) + tableau console.
+
+### Jeux OpenMC et DRAGON (références coûteuses)
+
+Même protocole sur les jeux 64 cas. La référence d'**extrapolation** doit être
+recalculée avec la **même neutronique** que le jeu — sinon la référence toy est
+incohérente :
+
+```bash
+python benchmark/run_benchmark.py --dataset runs/doe_openmc_fv4.h5 \
+    --n-train 48 --neutronique openmc --extrapolation --n-extrap 16 \
+    --extrap-workers 6 --pinn --out runs/benchmark_openmc_fv4.json
+
+python benchmark/run_benchmark.py --dataset runs/doe_dragon.h5 \
+    --n-train 48 --neutronique dragon --extrapolation --n-extrap 16 \
+    --extrap-workers 6 --pinn --out runs/benchmark_dragon_fv4.json
+```
+
+(l'environnement doit fournir `openmc` sur le PATH et `OPENMC_CROSS_SECTIONS`
+vers les sections efficaces ; DRAGON exige le binaire compilé — chemin via
+`DragonConfig.executable` — et la bibliothèque SHEM-295 `DLIB_295`.)
 
 `--neutronique openmc` fait recalculer la référence point par point via
 `run_case` (sous-dossier `extrap_runs/extrap_XXXXXX/` par point, un appel
@@ -270,6 +286,29 @@ la loi enrichment → keff est bien capturée par une ridge linéaire sur 48 cas
 **gracieusement** (2.8e-02 → 5.5e-02) ; C:ridge régresse davantage (chaque MV
 extrapolé est réinjecté dans la boucle de Picard) ; M:gp retombe vers sa
 moyenne a priori (comportement classique, déjà observé sur le jouet).
+
+## Rejeu Phase 3 : fv multi-anneaux et DRAGON
+
+Trois jeux `_fv4` (thermique volumes finis avec k(T) Fink, 4 anneaux
+radiaux de combustible, champ `ring_temperatures`) :
+
+| Jeu | Cas | Neutronique | Largeur |
+|---|---|---|---|
+| `runs/doe_toy_fv4.h5` | 512 (split 400/112) | jouet | 202 |
+| `runs/doe_openmc_fv4.h5` | 64 (split 48/16) | OpenMC 6000 × 160 × 60 | 223 |
+| `runs/doe_dragon.h5` | 64 (split 48/16) | DRAGON SHEM-295, ~10 s/cas | 202 |
+
+Le benchmark relit les réglages tracés dans le HDF5 (`extra_attrs` :
+`thermal`, `n_rings`, kwargs Monte Carlo/DRAGON) et instancie
+`CalibratedPhysics(fuel_k_model="fink")` en conséquence ; les jeux
+historiques (`analytique`, 1 anneau) gardent le défaut `fuel_k_model="const"`.
+Sur DRAGON, `DragonSolver` ne sort que `("keff",)` : le résidu de Picard est
+nul dès l'itération 1 (convergence triviale) — le keff est évalué sur le
+champ de températures du champ de puissance prescrit par θ.
+
+### Résultats
+
+_(à compléter après les runs `run_benchmark.py` des jeux `_fv4`)_
 
 ## Conclusion
 

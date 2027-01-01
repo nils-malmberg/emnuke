@@ -62,5 +62,11 @@ python benchmark/run_benchmark.py --dataset runs/doe_toy.h5 \
     --n-train 400 --pinn --learning-curves --extrapolation
 ```
 
+La Phase 3 ajoute des jeux `_fv4` (thermique volumes finis k(T) Fink, 4
+anneaux radiaux) : `--thermal fv --n-rings 4` au générateur, avec comme
+troisième neutronique `--neutronique dragon` (DRAGON 5.1, déterministe,
+~10 s/appel). Voir [Benchmark](benchmark.md) et
+[Données](donnees.md).
+
 Aller à [Méthode](methode.md) pour les équations, [Benchmark](benchmark.md)
 pour la méthodologie et les résultats.

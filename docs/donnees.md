@@ -77,8 +77,13 @@ Jouet : largeur 122 = 2 scalaires (`keff`, `enthalpy_outlet_kj_kg`) + 6 champs
 'toy_neutronics']`. OpenMC : largeur 143 = 3 scalaires (+ `keff_std`) + 7
 champs × 20 nœuds (+ `linear_power_std_w_m`, écart-type du tally de puissance
 linéaire) ; `solver_names` = `['channel_1d', 'openmc_pin_3d',
-'thermal_rod_1d']`. Si le jeu a été généré avec le code récent, l'attr
-`extra_attrs` (JSON) trace les réglages Monte Carlo (`openmc_kwargs`).
+'thermal_rod_1d']`. Avec `--n-rings n` (champs `ring_temperatures`,
+`rho_coolant_kg_m3` par anneau… : 5 champs radiaux × n anneaux), la largeur
+devient 122 + 20·n (jouet) / 143 + 20·n (OpenMC) — 202/223 à n = 4 ; le champ
+`ring_temperatures` (nœuds × anneaux) se range entre `rho_coolant_kg_m3` et
+`t_clad_outer_k` (ordre alphabétique). Si le jeu a été généré avec le code
+récent, l'attr `extra_attrs` (JSON) trace les réglages (`thermal`, `n_rings`,
+kwargs Monte Carlo/DRAGON).
 
 ## Génération (`benchmark/generate_data.py`)
 
@@ -92,14 +97,33 @@ python benchmark/generate_data.py --neutronique toy --n-cases 512 \
 python benchmark/generate_data.py --neutronique openmc --n-cases 64 \
     --out runs/doe_openmc.h5 --workers 6 --threads 2 \
     --particles 6000 --batches 160 --inactive 60
+
+# campagne fv multi-anneaux (Phase 3) : thermique volumes finis k(T) Fink,
+# 4 anneaux radiaux de combustible (champ ring_temperatures)
+python benchmark/generate_data.py --neutronique toy --n-cases 512 \
+    --out runs/doe_toy_fv4.h5 --workers 8 --thermal fv --n-rings 4
+python benchmark/generate_data.py --neutronique openmc --n-cases 64 \
+    --out runs/doe_openmc_fv4.h5 --workers 6 --threads 2 \
+    --particles 6000 --batches 160 --inactive 60 --thermal fv --n-rings 4
+python benchmark/generate_data.py --neutronique dragon --n-cases 64 \
+    --out runs/doe_dragon.h5 --workers 6 --dragon-threads 2 \
+    --thermal fv --n-rings 4
 ```
+
+Les jeux `_fv4` sont distincts des jeux historiques (`doe_toy.h5`,
+`doe_openmc.h5`, analytique/1 anneau) : ceux-ci restent reproductibles tels
+quels par rapport à [benchmark.md](benchmark.md).
 
 Options : `--method latin|sobol`, `--seed`, `--resume` (reprend un fichier
 existant en ne calculant que les cas manquants ; point de contrôle sauvegardé
 tous les 8 cas — un cas OpenMC coûtant ~7 min, l'interruption ne coûte pas
-toute la progression), et pour OpenMC `--particles`, `--batches`, `--inactive`,
-`--threads` (surcharges de `OpenMCConfig`). Les réglages Monte Carlo utilisés
-sont tracés dans le HDF5 (`extra_attrs`) pour que le benchmark les réutilise ;
+toute la progression ; un garde-fou refuse la reprise si le réglage
+neutronique/thermique/n_rings diffère du fichier existant), `--thermal
+{analytique,fv}`, `--n-rings`, et pour OpenMC `--particles`, `--batches`,
+`--inactive`, `--threads` (surcharges de `OpenMCConfig`) ; pour DRAGON
+`--dragon-threads` (surcharge de `DragonConfig`). Les réglages utilisés sont
+tracés dans le HDF5 (`extra_attrs` : `thermal`, `n_rings`, et les kwargs
+Monte Carlo/DRAGON le cas échéant) pour que le benchmark les réutilise ;
 `benchmark/patch_extra_attrs.py` les ajoute a posteriori à un jeu plus ancien.
 
 Prérequis OpenMC : l'exécutable `openmc` doit être sur le `PATH` (env conda

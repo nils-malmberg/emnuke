@@ -33,12 +33,12 @@ emnuke/                        racine git
 ```text
                  benchmark/generate_data.py
                  ┌──────────────────────────────┐
-   DOE (θ) ────▶ │ run_case : Picard journalisé │────▶ runs/doe_toy.h5
+   DOE (θ) ────▶ │ run_case : Picard journalisé │────▶ runs/doe_*.h5
                  └──────────────────────────────┘         │
                                                           │
         ┌─────────────────────────────────────────────────┤
         │                                                 │
-  paires d'appels (X→Y)                        états convergés (θ→122)
+  paires d'appels (X→Y)              états convergés (θ→122/143/202/223)
   par solveur                                          │
         │                                    ┌──────────┴──────────┐
         ▼                                    ▼                     ▼
