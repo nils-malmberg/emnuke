@@ -405,10 +405,65 @@ Lecture — **la métrique globale ne se lit pas au premier abord** :
 6. **C:pinn** (PINN thermique dans la chaîne) dégrade la chaîne
    (1,4e-02, keff 1,4e-01) : même diagnostic que sur le jouet fv4.
 
-#### OpenMC fv4 (64 cas)
+#### OpenMC fv4 (64 cas, split 48/16)
 
-_(à compléter après le run `run_benchmark.py --dataset
-runs/doe_openmc_fv4.h5`)_
+Run du 2027-01-02 (`runs/benchmark_openmc_fv4.json`). Référence Monte Carlo
+(6000 particules × 160 batches, 60 inactives, ~4 min/appel, ~15 itérations de
+Picard par cas au DOE) : contrairement à DRAGON, la référence porte un
+**plancher de bruit statistique** — `keff_std` médian 1,2e-03 (~120 pcm,
+plage 9,8e-04 à 1,4e-03). `M:physique` est exclu (réservé au jouet).
+
+| Candidat | rel-L2 global | médiane | keff | Picard conv. | infér. (ms/cas) |
+|---|---|---|---|---|---|
+| M:ridge | **2.895e-02** | 1.31e-02 | 1.83e-03 | — | 0.06 |
+| M:mlp | 2.964e-02 | 1.41e-02 | 6.90e-03 | — | 0.08 |
+| M:rf | 4.164e-02 | 1.75e-02 | 1.05e-02 | — | 5.33 |
+| M:pce | 5.005e-02 | 2.22e-02 | 2.97e-03 | — | 0.05 |
+| C:ridge | 5.051e-02 | 2.76e-02 | 1.30e-02 | 0.00 | 152.6 |
+| M:gp | 6.106e-02 | 3.18e-02 | 3.17e-03 | — | 0.28 |
+| C:mlp | 7.141e-02 | 3.18e-02 | 1.73e-02 | 0.19 | 101.2 |
+| C:gp | 1.465e+00 | 1.81e-01 | 7.17e-02 | 0.00 | 6054.3 |
+| C:pinn | 6.043e+06 | 2.060e+06 | 3.298e+06 | 0.00 | 191.8 |
+
+Extrapolation hors boîte (16 points, 14 valides — 2 diphasiques exclus par le
+garde-fou, 0 non convergé) : M:mlp **6.286e-02** (médiane 3.27e-02, erreur max
+3838) < C:ridge 7.415e-02 (médiane 4.18e-02, erreur max 3469) ≪ M:gp
+1.586e-01 (médiane 7.36e-02, erreur max 10 153).
+
+Lecture :
+
+1. **Mordant serré, même ordre que l'OpenMC historique** (1 anneau, thermique
+   analytique) : M:ridge (2.90e-02) et M:mlp (2.96e-02) mènent, C:ridge
+   troisième (5.05e-02) — l'écart M/C se resserre à ~1,7 (contre ~2 avant)
+   car le plancher de bruit écrase tout le monde : l'erreur keff de M:ridge
+   (1.83e-03 ≈ 183 pcm) ne fait que ~1,5× le plancher (~120 pcm), et les
+   deux champs les plus mauvais pour *tous* les candidats sont les variances
+   MC (`linear_power_std_w_m` ~1.5e-01, `keff_std` ~7.2e-02) — de la variance
+   de tally, pas de l'erreur de modèle.
+2. **Ici Picard itère réellement** : `OpenMCSolver` sort `linear_power_w_m`,
+   la chaîne C couple donc pour de vrai (contrairement à DRAGON). Le bruit MC
+   des paires d'entraînement (forme de puissance variable de 2 à 4 % par
+   appel, état stocké = moyenne de Robbins-Monro) rend la tolérance 1e-6
+   inatteignable : C:ridge/C:gp satures à 100 itérations (fraction convergée
+   0.00), C:mlp atteint 0.19. La métrique globale flatte encore C
+   (`linear_power_w_m` ≈ 98,8 % de ‖Y‖_F, plat axialement et prescrit par θ ;
+   C démarre de `P/H`), mais la médiane et keff racontent l'inverse :
+   M:ridge médiane 1.31e-02 contre C:ridge 2.76e-02, keff 1.83e-03 contre
+   1.30e-02.
+3. **C:gp diverge** (1.465e+00, keff 7.17e-02) : même diagnostic que sur
+   l'OpenMC historique — les GP mono-physiques extrapolent mal hors des
+   paires d'entraînement et Picard amplifie l'erreur sur 100 itérations.
+4. **C:pinn diverge brutalement** (6.0e+06, erreur absolue max 3e11) : le
+   PINN thermique remplace le solveur thermique dans une chaîne qui itère
+   réellement — l'erreur de température se réinjecte à chaque itération. Sur
+   DRAGON (Picard trivial, 1 itération) il se contentait de dégrader ; ici il
+   explose.
+5. **Inférence** : M 0.05–5.33 ms contre C 101–6054 ms/cas ; entraînement
+   négligeable partout (< 5 s) sauf C:gp (13 s) et C:pinn (21 s).
+6. **Extrapolation** : M:mlp dégrade gracieusement (2.96e-02 → 6.29e-02),
+   C:ridge suit de près (5.05e-02 → 7.42e-02, la structure Picard l'ancre),
+   M:gp retombe vers sa moyenne a priori (1.59e-01) — même hiérarchie que sur
+   le jouet fv4 et DRAGON fv4.
 
 ## Conclusion
 

@@ -58,7 +58,10 @@ python benchmark/run_benchmark.py --dataset runs/doe_toy.h5 \
   par appel sans bruit statistique.
 - **Phase 3 (fv / 4 anneaux)** : thermique volumes finis avec k(T) Fink et
   champ radial de 4 anneaux ; jeux DOE `doe_toy_fv4` (512), `doe_openmc_fv4`
-  (64) et `doe_dragon` (64, référence déterministe) ; rejeu M vs C en cours.
+  (64) et `doe_dragon` (64, référence déterministe) ; rejeu M vs C terminé
+  sur les trois jeux — M gagne en précision (OpenMC fv4 : M:ridge 2.9e-02
+  contre C:ridge 5.1e-02 ; jouet fv4 : 1.6e-03 contre 9.0e-03), C:ridge
+  tient le mieux l'extrapolation.
 
 Détail complet : [benchmark](docs/benchmark.md),
 [DRAGON](docs/dragon.md).
